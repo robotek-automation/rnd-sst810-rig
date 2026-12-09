@@ -3,7 +3,7 @@
 ; Per-user install, no admin rights.
 #define MyAppName "SST810 Rig"
 #ifndef MyAppVersion
-#define MyAppVersion "1.1.0"
+#define MyAppVersion "1.2.0"
 #endif
 #define MyAppPublisher "Robotek"
 

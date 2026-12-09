@@ -46,7 +46,6 @@ async function poll() {
     refreshLogs();
   }
   const s = j.rig;
-  $('planTime').textContent = hms(j.plan_s);
   if (!s.connected) {
     $('conn').textContent = 'no PLC: ' + (s.error || ''); $('conn').className = 'badge bad';
     for (const k of ['on', 'link', 'drives', 'ready', 'enabled', 'homed', 'moving']) $('l_' + k).classList.remove('on');
@@ -75,6 +74,8 @@ async function poll() {
   $('progTxt').textContent = s.nruns ? (s.run + ' / ' + s.nruns) : '';
   const running = s.seq === 1;
   $('savePlan').disabled = running;
+  $('testSel').disabled = running; $('copyTest').disabled = running;
+  $('delTest').disabled = running || !cfg || cfg.tests.length < 2;
   $('gotoBtn').disabled = running;
   $('logInfo').textContent = s.log ? s.log.file + ', ' + s.log.rows + ' rows' : '-';
 }
@@ -143,7 +144,7 @@ function paintFlow(f, rig, sen) {
   } else if (st === 'aborted') {
     set('st_test', 'bad', run.why); set('st_data', 'wait', 'not compared'); set('st_cmp', 'wait', ''); set('st_res', 'bad', 'no result');
   } else {
-    set('st_test', f.can_start ? 'now' : 'wait', f.can_start ? 'press Start test' : '');
+    set('st_test', f.can_start ? 'now' : 'wait', cfg ? curTest().name : '');
     set('st_data', 'wait', ''); set('st_cmp', 'wait', ''); set('st_res', 'wait', '');
   }
   $('startBtn').disabled = !f.can_start;
@@ -151,7 +152,7 @@ function paintFlow(f, rig, sen) {
   if (!f.can_start && !active) why = !f.sensor_ok ? 'Sensor: ' + f.sensor_why : (!f.rig_ok ? 'Rig: ' + f.rig_why : '');
   msg($('startWhy'), why);
   let fm = '';
-  if (st === 'running') fm = 'Test ' + run.stamp + ' running since ' + run.started + '.';
+  if (st === 'running') fm = '"' + run.test + '" (' + run.stamp + ') running since ' + run.started + '.';
   else if (st === 'comparing') fm = 'Comparing ' + run.rig_log + ' with ' + run.sensor_log + ' ...';
   else if (st === 'aborted') fm = 'Test ' + run.stamp + ' stopped: ' + run.why + '. Its logs are kept; nothing was compared.';
   else if (st === 'result') fm = 'Test ' + run.stamp + ': ' + run.verdict;
@@ -167,15 +168,33 @@ async function command(cmd, extra) {
   return j;
 }
 
-// ------------------------------------------------------------------ config
+// ------------------------------------------------------------------ config and the tests
+const CHECK_KEYS = ['hold_tol', 'noise_tol', 'drift_tol', 'settle_s', 'dyn_tol', 'amp_tol', 'lat_tol', 'gain_tol', 'rate_tol'];
+
+function curTest() { return cfg.tests.find((t) => t.id === cfg.test) || cfg.tests[0]; }
+
 function fillConfig(c) {
   cfg = c;
   $('host').value = c.plc_host; $('port').value = c.plc_port;
-  const p = c.plan;
+  const sel = $('testSel');
+  sel.innerHTML = '';
+  for (const t of c.tests) {
+    const o = document.createElement('option');
+    o.value = t.id; o.textContent = t.name + '  (about ' + hms(t.minutes * 60) + ')';
+    sel.appendChild(o);
+  }
+  const t = curTest();
+  sel.value = t.id;
+  $('testAbout').textContent = t.about || '';
+  $('t_name').value = t.name; $('t_about').value = t.about || '';
+  $('planTime').textContent = hms(t.minutes * 60);
+  $('logMode').value = t.log;
+  const p = t.plan;
   $('angles').value = p.angles.join(', ');
   $('hold_s').value = p.hold_s; $('move_v').value = p.move_v; $('move_a').value = p.move_a;
   $('limit').value = p.limit; $('final_s').value = p.final_s;
   $('do_holds').checked = p.do_holds; $('do_swings').checked = p.do_swings; $('do_return').checked = p.do_return;
+  holdHours();
   const tb = $('swings').tBodies[0];
   tb.innerHTML = '';
   p.swings.forEach((s, i) => {
@@ -184,10 +203,19 @@ function fillConfig(c) {
       ['a', 'v', 'acc', 'n'].map((k) => `<td><input data-k="${k}" value="${s[k]}"></td>`).join('');
     tb.appendChild(tr);
   });
-  for (const k of Object.keys(c.check)) if ($('c_' + k)) $('c_' + k).value = c.check[k];
+  const ck = Object.assign({}, c.check_defaults, t.check);
+  for (const k of CHECK_KEYS) $('c_' + k).value = ck[k];
+  $('c_accel_reject').checked = !!ck.accel_reject;
+  $('delTest').disabled = c.tests.length < 2;
 }
 
-function readPlan() {
+function holdHours() {
+  const v = Number($('hold_s').value);
+  $('hold_h').textContent = v >= 3600 ? '= ' + (v / 3600).toFixed(2) + ' h' : '';
+}
+
+// the test as edited on the screen
+function readTest() {
   const num = (id) => { const v = Number($(id).value); if (!Number.isFinite(v)) throw new Error(id + ': not a number'); return v; };
   const angles = $('angles').value.split(/[,;\s]+/).filter((x) => x !== '').map(Number);
   if (angles.some((x) => !Number.isFinite(x))) throw new Error('hold angles: numbers separated by commas');
@@ -196,22 +224,60 @@ function readPlan() {
     tr.querySelectorAll('input[data-k]').forEach((inp) => { o[inp.dataset.k] = Number(inp.value); });
     return o;
   });
+  const t = curTest();
+  const check = {accel_reject: $('c_accel_reject').checked};
+  for (const k of CHECK_KEYS) check[k] = num('c_' + k);
   return {
-    angles, swings, hold_s: num('hold_s'), move_v: num('move_v'), move_a: num('move_a'), limit: num('limit'),
-    final_s: num('final_s'), do_holds: $('do_holds').checked, do_swings: $('do_swings').checked,
-    do_return: $('do_return').checked, axis_id: cfg ? cfg.plan.axis_id : 0,
+    id: t.id, name: $('t_name').value.trim(), about: $('t_about').value.trim(), log: $('logMode').value, check,
+    plan: {
+      angles, swings, hold_s: num('hold_s'), move_v: num('move_v'), move_a: num('move_a'), limit: num('limit'),
+      final_s: num('final_s'), do_holds: $('do_holds').checked, do_swings: $('do_swings').checked,
+      do_return: $('do_return').checked, axis_id: t.plan.axis_id,
+    },
   };
 }
 
-async function savePlan() {
-  let plan;
-  try { plan = readPlan(); } catch (e) { msg($('planMsg'), e.message, true); return false; }
-  const j = await api('/api/config', {plan});
+function cleanTests(list) { return list.map((t) => { const o = Object.assign({}, t); delete o.minutes; return o; }); }
+
+async function saveTests(tests, test) {
+  const j = await api('/api/config', {tests: cleanTests(tests), test});
   if (j.error) { msg($('planMsg'), j.error, true); return false; }
   fillConfig(j);
+  return true;
+}
+
+// save the edited test (before Start and Go to, too)
+async function savePlan() {
+  let t;
+  try { t = readTest(); } catch (e) { msg($('planMsg'), e.message, true); return false; }
+  const tests = cfg.tests.map((x) => (x.id === t.id ? t : x));
+  if (!(await saveTests(tests, t.id))) return false;
   msg($('planMsg'), 'saved');
   setTimeout(() => msg($('planMsg'), ''), 2000);
   return true;
+}
+
+async function selectTest(id) {
+  const j = await api('/api/config', {test: id});
+  if (j.error) { msg($('planMsg'), j.error, true); $('testSel').value = cfg.test; return; }
+  fillConfig(j);
+}
+
+async function copyTest() {
+  let t;
+  try { t = readTest(); } catch (e) { msg($('planMsg'), e.message, true); return; }
+  const name = prompt('Name of the new test', t.name + ' (copy)');
+  if (!name) return;
+  t.name = name.trim();
+  t.id = t.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') + '-' + Date.now().toString(36);
+  if (await saveTests(cfg.tests.concat([t]), t.id)) msg($('planMsg'), 'copied');
+}
+
+async function deleteTest() {
+  const t = curTest();
+  if (!confirm('Delete the test "' + t.name + '"?\nIts logs and reports stay.')) return;
+  const rest = cfg.tests.filter((x) => x.id !== t.id);
+  await saveTests(rest, rest[0].id);
 }
 
 // ------------------------------------------------------------------ comparison
@@ -283,8 +349,18 @@ function showReport(r) {
   for (const s of r.swings) {
     const tr = document.createElement('tr');
     cell(tr, s.run); cell(tr, fmt(s.amp, 1)); cell(tr, fmt(s.vmax, 1)); cell(tr, fmt(s.p99, 3)); cell(tr, fmt(s.max, 3));
+    cell(tr, fmt(s.gain, 4)); cell(tr, fmt(s.cross_p99, 3)); cell(tr, fmt(s.drift, 3));
     cell(tr, fmt(s.rate_p99, 2)); cell(tr, fmt(s.acc_tilt_p99, 3)); cell(tr, s.pass ? 'PASS' : 'FAIL', s.pass ? 'pass' : 'fail');
     sb.appendChild(tr);
+  }
+  const lh = r.long_holds || [];
+  $('longBox').hidden = !lh.length;
+  const lb = $('longRes').tBodies[0]; lb.innerHTML = '';
+  for (const x of lh) {
+    const tr = document.createElement('tr');
+    cell(tr, fmt(x.target, 1)); cell(tr, fmt(x.hours, 1)); cell(tr, fmt(x.first, 4)); cell(tr, fmt(x.last, 4));
+    cell(tr, fmt(x.range, 4)); cell(tr, x.means.map((m) => fmt(m, 3)).join('  '));
+    lb.appendChild(tr);
   }
   $('notes').innerHTML = '';
   for (const n of r.notes) { const li = document.createElement('li'); li.textContent = n; $('notes').appendChild(li); }
@@ -359,8 +435,8 @@ $('gotoBtn').addEventListener('click', async () => {
 });
 $('startBtn').addEventListener('click', async () => {
   if (!(await savePlan())) return;
-  if (!confirm('Start the test?\n\nThe axis moves through the plan for about ' + $('planTime').textContent +
-    '.\nThe sensor and the axis are logged; the comparison runs at the end.')) return;
+  if (!confirm('Start "' + curTest().name + '"?\n\nThe axis moves through its plan for about ' +
+    $('planTime').textContent + '.\nThe sensor and the axis are logged; the comparison runs at the end.')) return;
   msg($('startWhy'), 'starting ...');
   const j = await api('/api/test/start', {});
   msg($('startWhy'), j.ok ? '' : j.error, !j.ok);
@@ -380,12 +456,10 @@ $('saveHost').addEventListener('click', async () => {
   const j = await api('/api/config', {plc_host: $('host').value.trim(), plc_port: Number($('port').value)});
   if (!j.error) fillConfig(j);
 });
-$('saveCheck').addEventListener('click', async () => {
-  const check = {};
-  for (const k of Object.keys(cfg.check)) check[k] = Number($('c_' + k).value);
-  const j = await api('/api/config', {check});
-  if (!j.error) fillConfig(j);
-});
+$('testSel').addEventListener('change', () => selectTest($('testSel').value));
+$('copyTest').addEventListener('click', copyTest);
+$('delTest').addEventListener('click', deleteTest);
+$('hold_s').addEventListener('input', holdHours);
 $('refreshLogs').addEventListener('click', refreshLogs);
 $('analyseBtn').addEventListener('click', analyse);
 

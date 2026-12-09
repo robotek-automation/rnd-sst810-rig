@@ -73,15 +73,20 @@ def main():
     data = os.path.join(work, "data")
     shutil.rmtree(data, ignore_errors=True)
     cfgp = os.path.join(work, "rig_config.json")
-    plan = {"angles": [0, 5, -5, 0], "hold_s": 3, "move_v": 10, "move_a": 50, "limit": 35,
+    plan = {"angles": [0, 5, -5, 5, 0], "hold_s": 3, "move_v": 10, "move_a": 50, "limit": 35,
             "swings": [{"on": True, "a": 5, "v": 10, "acc": 50, "n": 2},
                        {"on": True, "a": 10, "v": 30, "acc": 200, "n": 2},
                        {"on": False, "a": 1, "v": 1, "acc": 1, "n": 1},
                        {"on": False, "a": 1, "v": 1, "acc": 1, "n": 1}],
             "final_s": 3, "do_holds": True, "do_swings": True, "do_return": True, "axis_id": 0}
     with open(cfgp, "w") as fh:
-        json.dump({"plc_host": "127.0.0.1", "plc_port": SIM_PORT, "data_dir": data, "plan": plan,
-                   "check": {"settle_s": 1.0}}, fh)
+        avg_plan = dict(plan, angles=[0, 5, 5, -5, 0], hold_s=10, do_swings=False, do_return=False,
+                        swings=[dict(x, on=False) for x in plan["swings"]])
+        tests = [{"id": "e2e", "name": "E2E short", "log": "full", "about": "", "plan": plan,
+                  "check": {"settle_s": 1.0}},
+                 {"id": "e2e-avg", "name": "E2E 1 s averages", "log": "1s", "about": "", "plan": avg_plan,
+                  "check": {"settle_s": 1.0}}]
+        json.dump({"plc_host": "127.0.0.1", "plc_port": SIM_PORT, "data_dir": data, "tests": tests, "test": "e2e"}, fh)
     env = dict(os.environ, HOME=work)
     procs = []
     try:
@@ -123,8 +128,8 @@ def main():
         assert http("/api/cmd", {"cmd": "goto", "target": 2.5})["ok"]
         wait(lambda s: abs(s["pos"] - 2.5) < 0.01 and not s["moving"], 10, "go to 2.5")
         print("ok  go to 2.5 deg")
-        bad = dict(plan, angles=[0, 50])
-        req = urllib.request.Request("http://127.0.0.1:%d/api/config" % UI_PORT, json.dumps({"plan": bad}).encode(),
+        bad = [dict(tests[0], plan=dict(plan, angles=[0, 50]))] + tests[1:]
+        req = urllib.request.Request("http://127.0.0.1:%d/api/config" % UI_PORT, json.dumps({"tests": bad}).encode(),
                                      method="POST", headers={"Content-Type": "application/json"})
         try:
             urllib.request.urlopen(req, timeout=5)
@@ -145,6 +150,10 @@ def main():
         assert f["state"] == "result", f
         print("ok  test run, logged and compared in %.0f s: %s" % (time.time() - t0, f["run"]["verdict"]))
         rep = http("/api/flow/report")
+        names = [c["name"] for c in rep["checks"]]
+        for need in ("Holds: same angle again", "Swings: amplitude", "Swings: other angle", "Latency"):
+            assert need in names, (need, names)
+        assert rep["info"]["test"] == "E2E short", rep["info"]
         fails = [c["name"] for c in rep["checks"] if not c["result"]]
         print("    latency %s ms, lever arm %s m, sensor %s Hz, fails: %s" % (
             rep["info"].get("latency_ms"), rep["info"].get("lever_arm_m"), rep["info"].get("sensor_rate_hz"),
@@ -192,6 +201,26 @@ def main():
                 print(json.dumps({k: rep[k] for k in ("checks", "notes", "info")}, indent=1))
                 raise SystemExit("FAIL: %s sensor" % kind)
         print("report:", rep["saved"])
+        # a test logged as 1 s averages (the drift test's way)
+        assert http("/api/config", {"test": "e2e-avg"})["test"] == "e2e-avg"
+        wait(lambda s: not s["moving"], 10, "standstill")
+        r = http("/api/test/start", {})
+        assert r["ok"], r
+        j = wait_all(lambda j: j["flow"]["state"] in ("result", "aborted"), 120, "the 1 s test's result")
+        f = j["flow"]
+        assert f["state"] == "result" and f["run"]["ok"], f
+        rep = http("/api/flow/report")
+        assert rep["info"].get("sensor_log") == "1 s averages", rep["info"]
+        with open(os.path.join(data, f["run"]["sensor_log"])) as fh:
+            head = fh.readline()
+            nrows = sum(1 for _ in fh)
+        rig1 = analysis.load_rig(os.path.join(data, f["run"]["rig_log"]))
+        secs = rig1[-1]["t"] - rig1[0]["t"]
+        assert "angle_x_std" in head and abs(nrows - secs) < 15, (head, nrows, secs)
+        assert len(rig1) < 2 * secs, (len(rig1), secs)
+        print("ok  1 s averages: %s, sensor %d rows, rig %d rows over %.0f s, holds noise %s" % (
+            f["run"]["verdict"][:4], nrows, len(rig1), secs, [h["noise"] for h in rep["holds"]]))
+        assert http("/api/config", {"test": "e2e"})["test"] == "e2e"
         # a stop while running
         assert http("/api/test/start", {})["ok"]
         wait(lambda s: s["seq"] == 1 and s["run"] >= 1, 20, "running again")

@@ -49,7 +49,7 @@ def decode(regs):
         "phase": r["S_PHASE"], "phase_text": C.PHASE.get(r["S_PHASE"], ""),
         "act": r["S_ACT"], "act_text": C.ACT.get(r["S_ACT"], ""),
         "step": r["S_STEP"], "cycle": r["S_CYCLE"], "run": r["S_RUN"], "nruns": r["S_NRUNS"],
-        "left_s": r["S_LEFT"] / 10.0,
+        "left_s": float(r["S_LEFT"]),
         "cmd_last": r["S_CMD_LAST"], "refused": r["S_REFUSED"],
         "refused_text": C.ERR.get(r["S_REFUSED"], ""), "cmd_count": r["S_CMD_COUNT"] & 0xFFFF,
         "nc_status": r["S_NC_STATUS"], "addr": r["S_ADDR"],
@@ -171,7 +171,9 @@ class RigLink(threading.Thread):
         if kind == "cmd":
             code = C.CMD[kw["cmd"]]
             if kw["cmd"] in ("start", "goto"):
-                for addr, words in plan_registers(self.config.get()["plan"]):
+                # the test's plan (start), or the selected test's (go to: its limit and move speed)
+                plan = kw.get("plan") or self.config.test()["plan"]
+                for addr, words in plan_registers(plan):
                     m.write_regs(addr, words)
             if kw["cmd"] == "goto":      # after the plan: its block covers P_GOTO with 0
                 m.write_reg(C.IN["P_GOTO"], int(round(float(kw["target"]) * 100)) & 0xFFFF)
@@ -185,14 +187,15 @@ class RigLink(threading.Thread):
                     if st["cmd_last"] < 0:
                         return {"ok": False, "error": "refused: " + st["refused_text"]}
                     if kw["cmd"] == "start":
-                        self._open_log(kw["stamp"], {k: kw.get(k) for k in ("sensor_log", "sensor_port")})
+                        self._open_log(kw["stamp"], kw["test"], {k: kw.get(k) for k in ("sensor_log", "sensor_port")})
                     return {"ok": True}
             return {"ok": False, "error": "the PLC did not take the command (is the program running?)"}
         return {"ok": False, "error": "unknown action"}
 
     # ---- the log
-    def _open_log(self, stamp, extra):
-        """The test's log; it closes 5 s after the test ends (or by close_log)."""
+    def _open_log(self, stamp, test, extra):
+        """The test's log; it closes 5 s after the test ends (or by close_log). A test logged as
+        "1s" gets one row a second (and one at every change of segment), not one per sample."""
         self.close_log()
         d = self.config.data_dir()
         path = os.path.join(d, "rig-%s.csv" % stamp)
@@ -202,9 +205,11 @@ class RigLink(threading.Thread):
         cfg = self.config.get()
         with open(os.path.join(d, "rig-%s.json" % stamp), "w", encoding="utf-8") as js:
             json.dump({"started": datetime.now().isoformat(timespec="seconds"), "plc": cfg["plc_host"],
-                       "plan": cfg["plan"], "check": cfg["check"], **extra}, js, indent=2)
+                       "test_id": test["id"], "test_name": test["name"], "log": test["log"],
+                       "plan": test["plan"], "check": test["check"], **extra}, js, indent=2)
         with self.lock:
-            self.log = {"path": path, "fh": fh, "writer": wr, "rows": 0, "end_at": None, "flushed": time.time()}
+            self.log = {"path": path, "fh": fh, "writer": wr, "rows": 0, "end_at": None, "flushed": time.time(),
+                        "every_s": 1.0 if test["log"] == "1s" else 0.0, "last_t": 0.0, "last_seg": None}
 
     def close_log(self):
         with self.lock:
@@ -241,6 +246,13 @@ class RigLink(threading.Thread):
                 lg["end_at"] = None
             elif lg["end_at"] is None:
                 lg["end_at"] = t_recv + 5.0
+            seg = (st["seq"], st["run"], st["act"])
+            if lg["every_s"] and new and self.offset is not None:
+                tb = b / 1000.0 + self.offset
+                if seg == lg["last_seg"] and tb - lg["last_t"] < lg["every_s"]:
+                    new = False
+                else:
+                    lg["last_t"], lg["last_seg"] = tb, seg
             if new and self.offset is not None:
                 lg["writer"].writerow([
                     "%.4f" % (b / 1000.0 + self.offset), b, st["seq"], st["phase"], st["act"], st["run"],

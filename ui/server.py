@@ -75,8 +75,19 @@ def do_analyse(rig_name, sensor_name, body):
     else:
         text = body.decode("utf-8-sig", errors="replace")
         sen = analysis.load_sensor(io.StringIO(text), rig[0]["t"] - 5, rig[-1]["t"] + 5)
-    check = CFG.get()["check"]
+    test = None
+    try:
+        with open(os.path.join(d, rig_name[:-4] + ".json"), encoding="utf-8") as fh:
+            head = json.load(fh)
+    except (OSError, ValueError):
+        head = {}
+    try:
+        test = CFG.test(head.get("test_id"))
+        check = test["check"]
+    except ValueError:                # that test was deleted since: its limits as logged
+        check = dict(cfgmod.CHECK, **head.get("check", {}))
     rep = analysis.analyse(rig, sen, check)
+    rep["info"]["test"] = head.get("test_name") or (test["name"] if test else "-")
     stamp = rig_name[4:-4]
     with open(os.path.join(d, "report-%s.txt" % stamp), "w", encoding="utf-8", newline="") as fh:
         fh.write(analysis.report_text(rep, rig_name, sensor_name))
@@ -115,17 +126,19 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         try:
             if u.path == "/api/status":
-                c = CFG.get()
                 rig, sen = LINK.snapshot(), SENSOR.snapshot()
                 return self._send(200, {"version": VERSION, "rig": rig, "sensor": sen,
-                                        "flow": RUNNER.status(rig, sen),
-                                        "plan_s": round(cfgmod.plan_seconds(c["plan"]))})
+                                        "flow": RUNNER.status(rig, sen)})
             if u.path == "/api/sensor/ports":
                 return self._send(200, {"ports": sensor.list_ports(), "last": CFG.get()["sensor"]["port"]})
             if u.path == "/api/flow/report":
                 return self._send(200, RUNNER.get_report() or {})
             if u.path == "/api/config":
-                return self._send(200, CFG.get())
+                c = CFG.get()
+                for t in c["tests"]:
+                    t["minutes"] = round(cfgmod.plan_seconds(t["plan"]) / 60.0, 1)
+                c["check_defaults"] = cfgmod.CHECK
+                return self._send(200, c)
             if u.path == "/api/logs":
                 return self._send(200, list_logs())
             if u.path == "/api/report":
@@ -168,9 +181,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, rep)
             data = json.loads(self._body(1024 * 1024) or b"{}")
             if u.path == "/api/config":
-                part = {k: data[k] for k in ("plc_host", "plc_port", "plan", "check", "data_dir") if k in data}
-                if "plan" in part:
-                    _check_plan(part["plan"])
+                part = {k: data[k] for k in ("plc_host", "plc_port", "test", "tests", "data_dir") if k in data}
+                if "tests" in part:
+                    _check_tests(part["tests"])
+                if "test" in part and part["test"] not in [t["id"] for t in part.get("tests", CFG.get()["tests"])]:
+                    raise ValueError("no test %s" % part["test"])
+                if RUNNER.status(LINK.snapshot(), SENSOR.snapshot())["state"] == "running" and \
+                        ("tests" in part or "test" in part):
+                    raise ValueError("a test is running: change the tests after it")
                 return self._send(200, CFG.update(part))
             if u.path == "/api/cmd":
                 cmd = data.get("cmd")
@@ -199,6 +217,34 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(500, {"ok": False, "error": str(e)})
 
 
+def _check_tests(tests):
+    if not tests:
+        raise ValueError("keep at least one test")
+    ids = set()
+    for t in tests:
+        if not t.get("id") or t["id"] in ids:
+            raise ValueError("every test needs its own id")
+        ids.add(t["id"])
+        if not str(t.get("name", "")).strip():
+            raise ValueError("every test needs a name")
+        if t.get("log") not in ("full", "1s"):
+            raise ValueError("%s: log is full or 1s" % t["name"])
+        try:
+            _check_plan(t["plan"])
+        except (KeyError, TypeError) as e:
+            raise ValueError("%s: incomplete plan (%s)" % (t["name"], e))
+        except ValueError as e:
+            raise ValueError("%s: %s" % (t["name"], e))
+        if t["log"] == "1s" and t["plan"].get("do_swings"):
+            raise ValueError("%s: 1 s averages are for holds only: switch the swings off, or log every sample"
+                             % t["name"])
+        for k, v in (t.get("check") or {}).items():
+            if k not in cfgmod.CHECK:
+                raise ValueError("%s: unknown limit %s" % (t["name"], k))
+            if k != "accel_reject" and not (isinstance(v, (int, float)) and v >= 0):
+                raise ValueError("%s: limit %s must be a number >= 0" % (t["name"], k))
+
+
 def _check_plan(p):
     """What the PLC would refuse, said before it is sent (the PLC checks again)."""
     lim = float(p["limit"])
@@ -209,8 +255,14 @@ def _check_plan(p):
     for a in p["angles"]:
         if abs(float(a)) > lim:
             raise ValueError("hold angle %g is beyond the limit %g" % (float(a), lim))
-    if not (1 <= int(p["hold_s"]) <= 3600 and 1 <= int(p["final_s"]) <= 3600):
-        raise ValueError("hold times must be 1 .. 3600 s")
+    if not (1 <= int(p["hold_s"]) <= 32767 and 1 <= int(p["final_s"]) <= 32767):
+        raise ValueError("hold times must be 1 .. 32767 s (9.1 h; repeat an angle for longer)")
+    if not (p.get("do_holds") or p.get("do_swings") or p.get("do_return")):
+        raise ValueError("switch on at least one part: holds, swings or the return")
+    if p.get("do_holds") and not p["angles"]:
+        raise ValueError("holds need at least one angle")
+    if p.get("do_swings") and not any(s.get("on") for s in p["swings"]):
+        raise ValueError("swings need at least one set in use")
     if not (0 < float(p["move_v"]) <= 60 and 0 < float(p["move_a"]) <= 400):
         raise ValueError("move speed 0 .. 60 deg/s, acceleration 0 .. 400 deg/s2")
     if len(p["swings"]) > worker.C.N_SW:

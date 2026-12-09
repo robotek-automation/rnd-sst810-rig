@@ -101,25 +101,33 @@ def axis_speed(rows, span=0.2):
 SENSOR_COLS = ("angle_x_deg", "angle_y_deg", "acc_x", "acc_y", "acc_z", "gyro_x", "gyro_y", "gyro_z")
 
 
+AVG_COLS = ("n", "angle_x_std", "angle_y_std")
+
+
 def load_sensor(lines, t0=None, t1=None):
-    """lines: an iterable of text lines of a sensor log. Keeps [t0, t1] only."""
+    """lines: an iterable of text lines of a sensor log. Keeps [t0, t1] only. A log of 1 s
+    averages (sensor.py, long tests) also has n, angle_x_std, angle_y_std: out["avg"] is True."""
     out = {"t": []}
-    for c in SENSOR_COLS:
-        out[c] = []
     rd = csv.DictReader(lines)
     if not rd.fieldnames or "unix_time" not in rd.fieldnames:
         raise ValueError("this is not a sensor log (no unix_time column)")
+    avg = "n" in rd.fieldnames
+    cols = SENSOR_COLS + (AVG_COLS if avg else ())
+    for c in cols:
+        out[c] = []
     for r in rd:
         t = _f(r.get("unix_time"))
         if t is None or (t0 is not None and t < t0) or (t1 is not None and t > t1):
             continue
         out["t"].append(t)
-        for c in SENSOR_COLS:
+        for c in cols:
             out[c].append(_f(r.get(c)))
+    out["avg"] = avg
     order = sorted(range(len(out["t"])), key=lambda i: out["t"][i])
     if order != list(range(len(order))):
         for k in out:
-            out[k] = [out[k][i] for i in order]
+            if k != "avg":
+                out[k] = [out[k][i] for i in order]
     return out
 
 
@@ -163,8 +171,8 @@ def segments(rig):
 
 def analyse(rig, sensor, check):
     """rig: load_rig(); sensor: load_sensor(); check: config 'check'. Returns the report dict."""
-    rep = {"ok": True, "verdict": "", "checks": [], "holds": [], "swings": [], "notes": [], "info": {},
-           "plot": None}
+    rep = {"ok": True, "verdict": "", "checks": [], "holds": [], "swings": [], "long_holds": [], "notes": [],
+           "info": {}, "plot": None}
 
     def chk(name, passed, value, limit, why=""):
         rep["checks"].append({"name": name, "result": passed, "value": value, "limit": limit, "why": why})
@@ -172,7 +180,7 @@ def analyse(rig, sensor, check):
     if len(rig) < 20:
         raise ValueError("the rig log has almost no samples")
     st = sensor["t"]
-    if len(st) < 50:
+    if len(st) < (20 if sensor.get("avg") else 50):
         raise ValueError("the sensor log has no samples in the time of the rig log (%s .. %s): "
                          "were both logs taken at the same time, on this PC?"
                          % (_clock(rig[0]["t"]), _clock(rig[-1]["t"])))
@@ -183,16 +191,27 @@ def analyse(rig, sensor, check):
     rep["info"]["coverage_pct"] = fnum(100 * cover, 1)
 
     # ---- the sensor's stream: rate and gaps
+    avg = sensor.get("avg", False)
     dts = [b - a for a, b in zip(st, st[1:])]
-    rate = (len(st) - 1) / (st[-1] - st[0]) if st[-1] > st[0] else 0.0
-    gaps = sum(1 for d in dts if d > 0.05)
+    if avg:     # 1 s averages: the frames per second, and the seconds missing or short of frames
+        ns = [n or 0 for n in sensor["n"]]
+        rate = sum(ns) / (st[-1] - st[0] + 1.0) if st[-1] > st[0] else 0.0
+        gaps = sum(1 for d in dts if d > 1.5) + sum(1 for n in ns[1:-1] if n < 80)
+        rep["info"]["sensor_log"] = "1 s averages"
+        chk("Sensor stream", rate >= 90 and gaps <= max(3, len(st) // 2000),
+            "%.1f Hz, %d seconds short or missing" % (rate, gaps), ">= 90 Hz, no gaps",
+            "the sensor must stream the whole test at its full rate")
+    else:
+        rate = (len(st) - 1) / (st[-1] - st[0]) if st[-1] > st[0] else 0.0
+        gaps = sum(1 for d in dts if d > 0.05)
+        rep["info"]["sensor_gaps_50ms"] = gaps
+        chk("Sensor stream", rate >= 90 and gaps <= max(3, len(st) // 20000),
+            "%.1f Hz, %d gaps > 50 ms" % (rate, gaps), ">= 90 Hz, no gaps",
+            "the sensor must stream the whole test at its full rate")
     rep["info"]["sensor_rate_hz"] = fnum(rate, 1)
-    rep["info"]["sensor_gaps_50ms"] = gaps
-    chk("Sensor stream", rate >= 90 and gaps <= max(3, len(st) // 20000),
-        "%.1f Hz, %d gaps > 50 ms" % (rate, gaps), ">= 90 Hz, no gaps",
-        "the sensor must stream the whole test at its full rate")
 
-    ser = {c: Series(st, sensor[c]) for c in SENSOR_COLS}
+    gap = 2.5 if avg else 0.1
+    ser = {c: Series(st, sensor[c], gap) for c in SENSOR_COLS + (("angle_x_std", "angle_y_std") if avg else ())}
     segs = segments(rig)
     holds = [s for s in segs if s["act"] == 2]
     swings = [s for s in segs if s["act"] == 3]
@@ -234,22 +253,25 @@ def analyse(rig, sensor, check):
 
     # ---- latency: the time shift that best lines the sensor angle up with the axis
     tau = 0.0
-    sw_rows = [r for s in swings for r in s["rows"]]
+    sw_rows = [r for s in swings for r in s["rows"]] if not avg else []
+    if avg and swings:
+        rep["notes"].append("Swings are not judged in a log of 1 s averages.")
+        swings = []
+    taus = []
     if sw_rows:
-        def cost(lag):
-            d = []
-            for r in sw_rows[::2]:
-                v = ser[ang_col].at(r["t"] + lag)
-                if v is not None:
-                    d.append(sign * v - r["pos"])
-            return std(d) if len(d) > 20 else float("inf")
-        cands = [i * 0.005 for i in range(-60, 101)]
-        tau = min(cands, key=cost)
-        tau = min([tau + i * 0.001 for i in range(-5, 6)], key=cost)
+        tau = _latency(ser[ang_col], sign, sw_rows)
+        taus = [_latency(ser[ang_col], sign, s["rows"]) for s in swings]
+        taus = [x for x in taus if not math.isinf(x)]
     rep["info"]["latency_ms"] = fnum(tau * 1000, 0)
     if sw_rows:
-        chk("Latency", -0.02 <= tau <= 0.2, "%.0f ms" % (tau * 1000), "0 .. 200 ms",
-            "how late the sensor's angle follows the axis (the PC's receive time included)")
+        lt = float(check["lat_tol"]) / 1000.0
+        spread = (max(taus) - min(taus)) if len(taus) > 1 else 0.0
+        rep["info"]["latency_per_swing_ms"] = ", ".join("%.0f" % (x * 1000) for x in taus)
+        chk("Latency", -0.02 <= tau <= lt and spread <= 0.010,
+            "%.0f ms (swing sets %.0f .. %.0f ms)" % (tau * 1000, 1000 * min(taus or [tau]), 1000 * max(taus or [tau])),
+            "0 .. %.0f ms, spread <= 10 ms" % (lt * 1000),
+            "how late the sensor's angle follows the axis (the PC's receive time included), and that it "
+            "does not change with the motion")
 
     # ---- the accelerometer's own tilt: which pair of axes, which way (fitted on the holds)
     acc_tilt = _acc_tilt(ser, holds, ang_col, sign, check)
@@ -261,10 +283,12 @@ def analyse(rig, sensor, check):
         rows = s["rows"]
         t_a, t_b = rows[0]["t"], rows[-1]["t"]
         win0 = t_a + settle if t_b - t_a > 2 * settle else t_a + (t_b - t_a) / 2
-        w = [r for r in rows if r["t"] >= win0]
+        # 1 s averages: the last 2 s of a hold may share a second with the next move
+        w = [r for r in rows if r["t"] >= win0 and (not avg or r["t"] <= t_b - 2.0)] or \
+            [r for r in rows if r["t"] >= win0]
         sv = [v for v in (ser[ang_col].at(r["t"]) for r in w) if v is not None]
         sv = [sign * v for v in sv]
-        if len(sv) < 10:
+        if len(sv) < (3 if avg else 10):
             continue
         pos = mean([r["pos"] for r in w])
         m = mean(sv)
@@ -272,9 +296,14 @@ def analyse(rig, sensor, check):
         drift = mean(sv[-third:]) - mean(sv[:third])
         if offset is None:
             offset = m - pos
+        if avg:     # within-second spread of the angle; slower changes are the drift
+            sd = [v for v in (ser[ang_col.replace("_deg", "_std")].at(r["t"]) for r in w) if v is not None]
+            noise = math.sqrt(mean([x * x for x in sd])) if sd else 0.0
+        else:
+            noise = std(sv)
         h = {"run": s["run"], "target": fnum(rows[0]["target"], 3), "axis": fnum(pos, 4),
-             "sensor": fnum(m - offset, 4), "err": fnum(m - offset - pos, 4), "noise": fnum(std(sv), 4),
-             "drift": fnum(drift, 4), "secs": fnum(w[-1]["t"] - w[0]["t"], 1)}
+             "sensor": fnum(m - offset, 4), "err": fnum(m - offset - pos, 4), "noise": fnum(noise, 4),
+             "drift": fnum(drift, 4), "secs": fnum(w[-1]["t"] - w[0]["t"], 1), "t0": w[0]["t"], "t1": w[-1]["t"]}
         # the other angle (cross-axis) and the gyro at rest
         ov = [v for v in (ser[other_col].at(r["t"]) for r in w) if v is not None]
         h["other"] = fnum(mean(ov), 3) if ov else None
@@ -289,7 +318,7 @@ def analyse(rig, sensor, check):
         if acc_tilt:
             av = [v for v in (acc_tilt["at"](r["t"]) for r in w) if v is not None]
             h["acc_tilt_err"] = fnum(mean(av) - acc_tilt["offset"] - pos, 3) if av else None
-        h["frozen"] = _frozen(sv)
+        h["frozen"] = (h["noise"] == 0) if avg else _frozen(sv)
         h["pass"] = (abs(h["err"]) <= check["hold_tol"] and h["noise"] <= check["noise_tol"] and
                      abs(h["drift"]) <= check["drift_tol"])
         rep["holds"].append(h)
@@ -312,6 +341,51 @@ def analyse(rig, sensor, check):
         rep["info"]["zero_change"] = fnum(dz, 4)
         chk("Zero after the motion", abs(dz) <= check["hold_tol"], "%+.4f deg" % dz,
             "+- %g deg" % check["hold_tol"], "the last hold at 0 against the first")
+    # the same angle reached again (from the other side, or after other angles): repeatability and
+    # hysteresis. Consecutive holds at one angle are one long hold, not a repeat.
+    visits = {}
+    prev = None
+    for h in rep["holds"]:
+        if h["target"] != prev:
+            visits.setdefault(h["target"], []).append([])
+        visits[h["target"]][-1].append(h)
+        prev = h["target"]
+    rp = []
+    for tg, vs in visits.items():
+        if len(vs) >= 2 and abs(tg) > 1e-6:
+            es = [mean([h["err"] for h in v]) for v in vs]
+            rp.append((max(es) - min(es), tg))
+    if rp:
+        w = max(rp)
+        rep["info"]["repeat_worst"] = "%.4f deg at %g deg" % (w[0], w[1])
+        chk("Holds: same angle again", w[0] <= check["hold_tol"], "worst %.4f deg at %g deg" % w,
+            "<= %g deg" % check["hold_tol"], "an angle reached again (from above and from below) must read "
+            "the same: hysteresis and repeatability")
+    # long holds (30 min or more at one angle): the range of the 10-minute means of sensor - axis
+    longs = []
+    for tg, vs in visits.items():
+        for v in vs:
+            t0, t1 = v[0]["t0"], v[-1]["t1"]
+            if t1 - t0 < 1800:
+                continue
+            rows = [r for r in rig if t0 <= r["t"] <= t1 and r["act"] == 2]
+            bins = {}
+            for r in rows[::max(1, len(rows) // 20000)]:
+                x = ser[ang_col].at(r["t"])
+                if x is not None:
+                    bins.setdefault(int((r["t"] - t0) // 600), []).append(sign * x - offset - r["pos"])
+            means = [mean(bins[k]) for k in sorted(bins) if len(bins[k]) >= 5]
+            if len(means) >= 3:
+                longs.append({"target": tg, "hours": fnum((t1 - t0) / 3600.0, 2), "first": fnum(means[0], 4),
+                              "last": fnum(means[-1], 4), "range": fnum(max(means) - min(means), 4),
+                              "means": [fnum(m, 4) for m in means]})
+    rep["long_holds"] = longs
+    if longs:
+        w = max(longs, key=lambda x: x["range"])
+        chk("Long-term drift", w["range"] <= check["drift_tol"],
+            "worst %.4f deg over %.1f h at %g deg" % (w["range"], w["hours"], w["target"]),
+            "<= %g deg" % check["drift_tol"], "standing for hours, the 10-minute means of sensor - axis "
+            "must stay within the limit; drift only at an angle is a scale drift")
     if any(h["frozen"] for h in rep["holds"]) and all(h["noise"] == 0 for h in rep["holds"]):
         rep["notes"].append("The angle does not change at all while standing (no noise): the output may "
                             "be held or heavily filtered.")
@@ -337,7 +411,7 @@ def analyse(rig, sensor, check):
         if gyro:
             # the gyro's own latency (its filter is not the angle's)
             def gcost(lag):
-                d = [gyro["sign"] * g - r["vel"] for r in sw_rows[::2]
+                d = [gyro["sign"] * g - r["vel"] for r in sw_rows[::max(2, len(sw_rows) // 4000)]
                      for g in (gyro["at"](r["t"] + lag),) if g is not None]
                 return std(d) if len(d) > 20 else float("inf")
             tg = min([i * 0.005 for i in range(-60, 101)], key=gcost)
@@ -349,16 +423,34 @@ def analyse(rig, sensor, check):
         rep["info"]["gyro_latency_ms"] = fnum(gyro["lag"] * 1000, 0) if gyro else None
         alpha = _alpha(rig)
         lever = []
+        # the other angle: how it moves with the axis at rest (the mount's alignment), so that
+        # what remains while swinging is the sensor's own cross-coupling
+        xo, yo = [], []
+        for h_s in holds:
+            for r in h_s["rows"][::5]:
+                o = ser[other_col].at(r["t"])
+                if o is not None:
+                    xo.append(r["pos"])
+                    yo.append(o)
+        ko, bo, _ = linreg(xo, yo)
+        if math.isnan(ko):
+            ko, bo = 0.0, mean(yo) if yo else 0.0
+        rep["info"]["other_angle_per_deg"] = fnum(ko, 4)
         for s in swings:
             rows = s["rows"]
             e, eg, ea, vmax = [], [], [], 0.0
-            frozen_vals = []
+            frozen_vals, xs, ys, cross = [], [], [], []
             for r in rows:
                 v = ser[ang_col].at(r["t"] + tau)
                 if v is None:
                     continue
                 frozen_vals.append(v)
                 e.append(sign * v - offset - r["pos"])
+                xs.append(r["pos"])
+                ys.append(sign * v - offset)
+                o = ser[other_col].at(r["t"] + tau)
+                if o is not None:
+                    cross.append(abs(o - (ko * r["pos"] + bo)))
                 vmax = max(vmax, abs(r["vel"]))
                 if gyro:
                     g = gyro["at"](r["t"] + gyro["lag"])
@@ -374,12 +466,22 @@ def analyse(rig, sensor, check):
             if len(e) < 10:
                 continue
             ae = [abs(x) for x in e]
+            k_amp = linreg(xs, ys)[0]
+            dur = rows[-1]["t"] - rows[0]["t"]
+            tenth = max(1, len(e) // 10)
             sw = {"run": s["run"], "amp": fnum(max(abs(r["target"]) for r in rows), 2), "vmax": fnum(vmax, 1),
+                  "gain": fnum(k_amp, 4), "secs": fnum(dur, 0),
+                  "drift": fnum(mean(e[-tenth:]) - mean(e[:tenth]), 4) if dur >= 300 else None,
+                  "cross_p99": fnum(pct(cross, 99), 3) if cross else None,
                   "p99": fnum(pct(ae, 99), 3), "max": fnum(max(ae), 3), "rms": fnum(math.sqrt(mean([x * x for x in e])), 3),
                   "rate_p99": fnum(pct([abs(x) for x in eg], 99), 2) if eg else None,
                   "acc_tilt_p99": fnum(pct([abs(x) for x in ea], 99), 3) if ea else None,
                   "frozen": _frozen(frozen_vals)}
-            sw["pass"] = sw["p99"] <= check["dyn_tol"] and not sw["frozen"]
+            at = float(check["amp_tol"]) / 100.0
+            sw["pass"] = (sw["p99"] <= check["dyn_tol"] and not sw["frozen"] and
+                          not math.isnan(k_amp) and abs(k_amp - 1) <= at and
+                          (sw["drift"] is None or abs(sw["drift"]) <= check["dyn_tol"] / 2) and
+                          (sw["cross_p99"] is None or sw["cross_p99"] <= check["dyn_tol"]))
             rep["swings"].append(sw)
         if rep["swings"]:
             worst = max(rep["swings"], key=lambda s: s["p99"])
@@ -387,6 +489,23 @@ def analyse(rig, sensor, check):
                 "worst p99 %.3f deg (A %g deg, %g deg/s)" % (worst["p99"], worst["amp"], worst["vmax"]),
                 "<= %g deg" % check["dyn_tol"], "while moving the sensor's angle must follow the axis "
                 "(its latency taken out)")
+            at = float(check["amp_tol"])
+            wa = max(rep["swings"], key=lambda s: abs((s["gain"] or 0) - 1))
+            chk("Swings: amplitude", all(s["gain"] is not None and abs(s["gain"] - 1) <= at / 100 for s in rep["swings"]),
+                "worst %.4f (A %g deg)" % (wa["gain"] or 0, wa["amp"]), "1 +- %.3f" % (at / 100),
+                "the sensor's swing must be as large as the axis' (a filter that rounds the motion makes it "
+                "smaller, most at slow periods)")
+            ds = [s for s in rep["swings"] if s["drift"] is not None]
+            if ds:
+                wd = max(ds, key=lambda s: abs(s["drift"]))
+                chk("Swings: steady over time", all(abs(s["drift"]) <= check["dyn_tol"] / 2 for s in ds),
+                    "%+.4f deg over %g s" % (wd["drift"], wd["secs"]), "+- %g deg" % (check["dyn_tol"] / 2),
+                    "in a long swing set, the mean error of the last tenth against the first: no slow drift")
+            cs = [s["cross_p99"] for s in rep["swings"] if s["cross_p99"] is not None]
+            if cs:
+                chk("Swings: other angle", max(cs) <= check["dyn_tol"], "worst p99 %.3f deg" % max(cs),
+                    "<= %g deg" % check["dyn_tol"], "the angle that does not turn must stay put while the "
+                    "other swings (the mount's alignment taken out: %.4f deg per deg)" % ko)
             if any(s["frozen"] for s in rep["swings"]):
                 chk("Swings: output alive", False, "the angle repeats the same value", "changes every sample",
                     "a reading that does not change while the axis moves is held or stale")
@@ -409,6 +528,12 @@ def analyse(rig, sensor, check):
                 if not math.isnan(k):
                     rep["info"]["lever_arm_m"] = fnum(abs(k), 3)
                     rep["info"]["lever_arm_corr"] = fnum(abs(rr), 3)
+            if check.get("accel_reject"):
+                chk("Acceleration rejection", pa >= 3 * ps and pa > 1.0,
+                    "raw accelerometer %.2f deg, sensor %.2f deg (p99)" % (pa, ps),
+                    "accelerometer >= 1 deg and >= 3 x the sensor's",
+                    "the swings must disturb the raw accelerometer's tilt (lever arm x angular acceleration) "
+                    "while the sensor's angle stays right; a smaller disturbance proves nothing")
             if pa >= 3 * ps and pa > 0.2:
                 rep["notes"].append("While swinging, the raw accelerometer's tilt was off by up to %.2f deg "
                                     "(the lever arm), the sensor's angle by %.2f deg: its fusion filter "
@@ -431,6 +556,25 @@ def analyse(rig, sensor, check):
                       if rep["ok"] else "FAIL: see the checks marked FAIL")
     rep["plot"] = _plot(rig, ser, ang_col, sign, offset, tau, gyro)
     return rep
+
+
+def _latency(series, sign, rows):
+    """The time shift (s) that best lines the sensor's angle up with the axis over these rows:
+    5 ms steps over -300 .. +500 ms, then 1 ms around the best. At most ~4000 rows are used."""
+    step = max(2, len(rows) // 4000)
+    sub = rows[::step]
+
+    def cost(lag):
+        d = []
+        for r in sub:
+            v = series.at(r["t"] + lag)
+            if v is not None:
+                d.append(sign * v - r["pos"])
+        return std(d) if len(d) > 20 else float("inf")
+    best = min([i * 0.005 for i in range(-60, 101)], key=cost)
+    if math.isinf(cost(best)):
+        return float("inf")
+    return min([best + i * 0.001 for i in range(-5, 6)], key=cost)
 
 
 def _clock(t):
@@ -556,6 +700,7 @@ def _plot(rig, ser, ang_col, sign, offset, tau, gyro, n=1500):
 def report_text(rep, rig_name, sensor_name):
     """The report as plain text (saved beside the logs)."""
     L = ["SST810 rig test report", "======================", "",
+         "Test:       %s" % rep["info"].get("test", "-"),
          "Rig log:    %s" % rig_name, "Sensor log: %s" % sensor_name, "", rep["verdict"], ""]
     for c in rep["checks"]:
         L.append("%-28s %-5s %s   (limit %s)" % (c["name"], "PASS" if c["result"] else "FAIL", c["value"], c["limit"]))
@@ -565,13 +710,20 @@ def report_text(rep, rig_name, sensor_name):
             h["run"], h["target"], h["axis"], h["sensor"], h["err"], h["noise"], h["drift"],
             "PASS" if h["pass"] else "FAIL"))
     if rep["swings"]:
-        L += ["", "Swings:", "  run   A deg  vmax deg/s  p99 err  max err  rate p99 deg/s  acc-tilt p99   result"]
+        L += ["", "Swings:", "  run   A deg  vmax deg/s  p99 err  max err  amplitude  other p99  drift  "
+              "rate p99 deg/s  acc-tilt p99   result"]
+        d = lambda v, f: "-" if v is None else f % v  # noqa: E731
         for s in rep["swings"]:
-            L.append("  %3d  %6.2f  %10.1f  %7.3f  %7.3f  %14s  %12s   %s" % (
-                s["run"], s["amp"], s["vmax"], s["p99"], s["max"],
-                "-" if s["rate_p99"] is None else "%.2f" % s["rate_p99"],
-                "-" if s["acc_tilt_p99"] is None else "%.3f" % s["acc_tilt_p99"],
-                "PASS" if s["pass"] else "FAIL"))
+            L.append("  %3d  %6.2f  %10.1f  %7.3f  %7.3f  %9s  %9s  %5s  %14s  %12s   %s" % (
+                s["run"], s["amp"], s["vmax"], s["p99"], s["max"], d(s.get("gain"), "%.4f"),
+                d(s.get("cross_p99"), "%.3f"), d(s.get("drift"), "%+.3f"), d(s["rate_p99"], "%.2f"),
+                d(s["acc_tilt_p99"], "%.3f"), "PASS" if s["pass"] else "FAIL"))
+    if rep.get("long_holds"):
+        L += ["", "Long holds (sensor - axis, 10-minute means, deg):"]
+        for x in rep["long_holds"]:
+            L.append("  at %g deg for %.1f h: first %+.4f, last %+.4f, range %.4f" % (
+                x["target"], x["hours"], x["first"], x["last"], x["range"]))
+            L.append("    " + " ".join("%+.4f" % m for m in x["means"]))
     L += ["", "Details:"]
     for k, v in rep["info"].items():
         L.append("  %-22s %s" % (k, v))

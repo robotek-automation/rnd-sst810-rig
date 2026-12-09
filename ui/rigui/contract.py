@@ -50,7 +50,7 @@ UI_OUT = [
     ("S_STEP", 207, "hold angle index or swing set index"),
     ("S_CYCLE", 208, "swing cycle being run (1..N)"),
     ("S_RUN", 209, "segment number, +1 at every hold or swing set (0 = none yet)"),
-    ("S_LEFT", 210, "time left in this hold, 0.1 s"),
+    ("S_LEFT", 210, "time left in this hold, s (holds up to 32767 s = 9.1 h)"),
     ("S_CMD_LAST", 211, "the last command taken (negative: refused, S_REFUSED says why)"),
     ("S_NC_STATUS", 212, "robocnc MACHINE_STATUS"),
     ("S_ADDR", 213, "robocnc address of the rig axis (-1 none)"),

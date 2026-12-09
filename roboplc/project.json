@@ -680,7 +680,7 @@
             },
             "location": "%QW210",
             "initialValue": null,
-            "documentation": "time left in this hold, 0.1 s (:502 register 210)",
+            "documentation": "time left in this hold, s (holds up to 32767 s = 9.1 h) (:502 register 210)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },

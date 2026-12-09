@@ -308,7 +308,7 @@ mv(GO := FALSE, ABORT := FALSE);
             S_LEFT := 0;
             sub := 0;
           ELSE
-            S_LEFT := DINT_TO_INT(left / 100);
+            S_LEFT := DINT_TO_INT(left / 1000);
           END_IF;
       END_CASE;
     ELSIF S_PHASE = 2 THEN
@@ -359,7 +359,7 @@ mv(GO := FALSE, ABORT := FALSE);
             S_LEFT := 0;
             sub := 0;
           ELSE
-            S_LEFT := DINT_TO_INT(left / 100);
+            S_LEFT := DINT_TO_INT(left / 1000);
           END_IF;
       END_CASE;
     END_IF;

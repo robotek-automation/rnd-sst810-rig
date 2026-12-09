@@ -30,6 +30,9 @@ LOG_FIELDS = ["iso_time", "unix_time", "angle_x_deg", "angle_y_deg", "temp_c", "
               "delta_y_deg", "acc_x", "acc_y", "acc_z", "gyro_x", "gyro_y", "gyro_z",
               "imu_7", "imu_8", "imu_9"]
 IMU_KEYS = ("acc_x", "acc_y", "acc_z", "gyro_x", "gyro_y", "gyro_z", "imu_7", "imu_8", "imu_9")
+# A long test (holds of hours) is logged as 1 s averages: the same columns (the means), plus the
+# number of frames in that second and the spread (1 sigma) of each angle within it.
+AVG_FIELDS = LOG_FIELDS + ["n", "angle_x_std", "angle_y_std"]
 
 # What the sensor must do before a test may start (and keep doing while it runs).
 GATE_MIN_HZ = 90.0
@@ -248,21 +251,70 @@ class SensorLink(threading.Thread):
         s["gate"], s["gate_text"] = gate(s)
         return s
 
-    def open_log(self, path):
+    def open_log(self, path, average_s=False):
+        """Log every frame, or (average_s) one row of averages per second."""
         fh = open(path, "w", newline="", encoding="utf-8")
         wr = csv.writer(fh)
-        wr.writerow(LOG_FIELDS)
+        wr.writerow(AVG_FIELDS if average_s else LOG_FIELDS)
         with self.lock:
-            old, self.log = self.log, {"path": path, "fh": fh, "writer": wr, "rows": 0, "flushed": time.time()}
+            old, self.log = self.log, {"path": path, "fh": fh, "writer": wr, "rows": 0, "flushed": time.time(),
+                                       "avg": average_s, "bin": None, "acc": None}
         if old:
             old["fh"].close()
 
     def close_log(self):
         with self.lock:
             lg, self.log = self.log, None
+            if lg and lg["avg"]:
+                self._write_avg(lg)
         if lg:
             lg["fh"].close()
         return lg
+
+    @staticmethod
+    def _add_avg(lg, s):
+        """Add a frame to the second it falls in; a new second writes the previous one."""
+        b = int(s.t)
+        if lg["bin"] is not None and b != lg["bin"]:
+            SensorLink._write_avg(lg)
+        if lg["acc"] is None:
+            lg["bin"] = b
+            lg["acc"] = {"n": 0, "t": 0.0, "sum": {}, "cnt": {}, "sq": {}}
+        a = lg["acc"]
+        a["n"] += 1
+        a["t"] += s.t
+        vals = dict(s.extras)
+        vals["angle_x"], vals["angle_y"] = s.angle_x, s.angle_y
+        for k, v in vals.items():
+            if v is None:
+                continue
+            a["sum"][k] = a["sum"].get(k, 0.0) + v
+            a["cnt"][k] = a["cnt"].get(k, 0) + 1
+            if k in ("angle_x", "angle_y"):
+                a["sq"][k] = a["sq"].get(k, 0.0) + v * v
+
+    @staticmethod
+    def _write_avg(lg):
+        a = lg["acc"]
+        if not a:
+            return
+        lg["acc"] = None
+        t = a["t"] / a["n"]
+        m = {k: a["sum"][k] / a["cnt"][k] for k in a["sum"]}
+
+        def sd(k):
+            c = a["cnt"].get(k, 0)
+            if c < 2:
+                return ""
+            var = max(0.0, (a["sq"][k] - c * m[k] * m[k]) / (c - 1))
+            return "%.5f" % var ** 0.5
+
+        f = lambda k, nd: "" if k not in m else ("%." + str(nd) + "f") % m[k]  # noqa: E731
+        lg["writer"].writerow([
+            datetime.fromtimestamp(t).isoformat(timespec="milliseconds"), "%.3f" % t,
+            f("angle_x", 5), f("angle_y", 5), "", "", "", *(f(k, 6) for k in IMU_KEYS),
+            a["n"], sd("angle_x"), sd("angle_y")])
+        lg["rows"] += 1
 
     # ---- the thread
     def run(self):
@@ -327,7 +379,9 @@ class SensorLink(threading.Thread):
                     self.gaps.append((s.t, s.t - self.last.t))
                 self.last = s
                 self.frames += 1
-                if lg is not None:
+                if lg is not None and lg["avg"]:
+                    self._add_avg(lg, s)
+                elif lg is not None:
                     e = s.extras
                     lg["writer"].writerow([
                         datetime.fromtimestamp(s.t).isoformat(timespec="milliseconds"), "%.3f" % s.t,

@@ -20,19 +20,50 @@ shaft), and the comparison uses that: it estimates the lever arm from the data (
 the real mount), and it compares the sensor's angle with the raw accelerometer's tilt while
 swinging (a real dynamic sensor rejects the sideways acceleration; a fake one is just as wrong).
 
-1. **Holds** at a list of angles (default 0, 10, 20, 30, 0, -10, -20, -30, 0; 30 s each): the
-   reading matches the axis within the threshold (0.10 deg), is quiet (1 sigma <= 0.02 deg) and
-   does not creep (<= 0.05 deg in a hold); the last 0 matches the first; at rest |a| = 1 g, the
-   accelerometer's tilt agrees, the gyro reads about 0.
-2. **Swings**: back and forth between +A and -A, N cycles, at a few speeds (ordinary moves: the axis
-   stops for a moment at each end); then a hold at 0. The angle follows the axis (latency taken
-   out, p99 error <= 0.5 deg), the gyro reads the axis speed (gain 1 +- 5 %), the output is alive.
-3. **Return** hold at 0.
+A test is a plan (holds at a list of angles; swing sets: back and forth between +A and -A, N
+cycles, with a speed and an acceleration, then a hold at 0; a return hold at 0), its limits and
+how it is logged. The UI keeps several and runs the one selected. What every test judges:
 
-Also: the angle's scale (a sensor turned 1 deg must read 1 deg: off = a scale error or a sensor
-axis not parallel to the shaft), the stream (>= 90 Hz, no gaps), the latency (0 .. 200 ms).
-Every threshold is set on the screen; the report says PASS / FAIL per check, with the holds and
-swings in tables and two plots, and is saved beside the logs (Documents\SST810 Rig).
+| Check | Default limit | Catches |
+|---|---|---|
+| Sensor stream | >= 90 Hz, no gaps | link problems |
+| Angle scale | 1 +- 3 % | gross scale error, sensor axis not along the shaft |
+| Holds: angle (zero = the first hold) | +-0.10 deg | wrong reading, scale error |
+| Holds: noise / steady (within a hold) | 0.02 deg 1 sigma / 0.05 deg | noisy, creeping output |
+| Holds: same angle again (from above, from below) | the hold limit | hysteresis, repeatability |
+| Zero after the motion | the hold limit | a zero that moves |
+| Long-term drift (holds of 30 min or more) | range of the 10-min means <= 0.05 deg | slow drift; at an angle only = scale drift |
+| Accelerometer at rest: \|a\|, its tilt vs the axis | 1 +- 0.03 g, +-0.3 deg | broken or wrong-unit accelerometer |
+| Gyro at rest | <= 0.5 deg/s | gyro offset |
+| Swings: angle (latency taken out) | p99 <= 0.5 deg | slow, filtered or accelerometer-only angle |
+| Swings: amplitude | 1 +- 2 % | a filter that rounds the motion (most at slow periods) |
+| Swings: other angle (mount alignment taken out) | p99 <= 0.5 deg | cross-coupling |
+| Swings: steady over time (sets of 5 min or more) | +-0.25 deg | error growing during a long roll |
+| Latency | <= 50 ms, swing sets within 10 ms of each other | late or motion-dependent delay |
+| Gyro rate | gain 1 +- 5 %, correlation >= 0.98 | wrong gyro scale or axis |
+| Acceleration rejection (the stress test) | raw accelerometer >= 1 deg and >= 3 x the sensor | a "dynamic" angle that is not |
+
+## The validation program
+
+The standard tests, quick ones first, the overnight ones last (edit, copy or delete them on the
+screen; the limits are per test):
+
+| Test | About | What it proves |
+|---|---|---|
+| Quick check | 3 min | alive, right, plausible: before every session, for every new unit |
+| Static accuracy | 13 min | 0 .. +-30 deg in 10 deg steps up and down, 60 s each, to the static grade 0.05 deg; hysteresis |
+| Ship roll | 10 min | swings shaped like a ship's roll (10 and 20 deg at 10 s, 30 deg at 8 s, 20 deg at 12 s): amplitude, latency |
+| Acceleration stress | 3 min | the rig's fastest swings (400 deg/s2): the raw accelerometer is off by degrees, the angle must not be |
+| Second axis | 6 min | the same with the sensor turned 90 deg on the arm (its other angle) |
+| Endurance roll | 1 h | 15 deg at 10 s for an hour: no growing error, no stream stop |
+| Drift at +-15 deg | 24 h | 3 h at 0, 9 h at +15, 9 h at -15, 3 h at 0, logged as 1 s averages: drift and scale drift |
+
+What this rig cannot prove, and how to cover it: the sideways acceleration of a real ship (0.1 ..
+0.2 g lasting seconds, at 8 .. 12 s periods) needs metres of lever arm, not 0.15 m; mount the sensor
+low near the roll centre, and in the sea trial log two units at different heights (the same roll,
+different accelerations: if their angles differ, the filter leaks acceleration). A long steady
+turn tilts any gravity-referenced sensor a little (centripetal acceleration): check it on the trial.
+Temperature range, vibration and marine conditions (IEC 60945) are outside the rig.
 
 ## Running a test
 
@@ -46,11 +77,11 @@ swings in tables and two plots, and is saved beside the logs (Documents\SST810 R
    1. **Sensor**: pick the COM port, **Connect** (the next start connects it again). It must
       stream at >= 90 Hz without gaps, with its accelerometer and gyro values.
    2. **Rig**: the PLC address, Switch on, Enable, Reference.
-   3. **Start test** (enabled only when 1 and 2 are green). Both logs open under one name
+   3. Pick the test (**Tests**), **Start test** (enabled only when 1 and 2 are green). Both logs open under one name
       (Documents\SST810 Rig\rig-<date>.csv, sensor-<date>.csv). Keep the UI open: without it for
       3 s the PLC stops the test; without the sensor's stream for 2 s the UI stops it.
    4. When the test ends, the logs close and are compared; the **Result** shows PASS / FAIL and
-      the report is saved (report-<date>.txt). An earlier test can be compared again (with its
+      the report is saved (report-<date>.txt, beside the logs in Documents\SST810 Rig). An earlier test can be compared again (with its
       own sensor log, or with another CSV, e.g. the SST810 Monitor's).
 
 The reference is the drive's **actual** position (POSIN, the AKD's `PL.FB`), never the command,
@@ -81,6 +112,8 @@ land in the comparison. The remaining constant delay is measured as the latency.
   a PASS, the comparison against synthetic sensor logs (a wrong scale, an accelerometer-only
   "angle" and a stuck output must fail), an operator stop and a lost sensor. Run both outside `/mnt/c`
   (copy `ui/` to a scratch folder).
+- `ui/tests/test_long_drift.py`: the long-hold drift judgement on synthetic 1 s-averaged logs (a
+  steady sensor passes, one creeping 0.1 deg over 2 h at +15 deg fails).
 - `ui/installer/build-installer.sh`: the Windows installer `ui/installer/Output/SST810-Rig-Setup-<ver>.exe`
   (its own Python and pyserial; per-user, no admin rights).
 - Trying the UI on a PC without a board: run `sim_server 15502`, then

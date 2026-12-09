@@ -71,12 +71,13 @@ class Runner(threading.Thread):
         ok, why = rig_gate(self.rig.snapshot())
         if not ok:
             return {"ok": False, "error": "rig: " + why}
+        test = self.config.test()
         d = self.config.data_dir()
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         spath = os.path.join(d, "sensor-%s.csv" % stamp)
-        self.sensor.open_log(spath)
-        r = self.rig.request("cmd", cmd="start", stamp=stamp, sensor_log=os.path.basename(spath),
-                             sensor_port=sen["want"])
+        self.sensor.open_log(spath, average_s=test["log"] == "1s")
+        r = self.rig.request("cmd", cmd="start", stamp=stamp, plan=test["plan"], test=test,
+                             sensor_log=os.path.basename(spath), sensor_port=sen["want"])
         if not r.get("ok"):
             self.sensor.close_log()
             try:
@@ -86,7 +87,8 @@ class Runner(threading.Thread):
             return r
         with self.lock:
             self.state = "running"
-            self.run_info = {"stamp": stamp, "rig_log": "rig-%s.csv" % stamp, "sensor_log": os.path.basename(spath),
+            self.run_info = {"stamp": stamp, "test": test["name"],
+                             "rig_log": "rig-%s.csv" % stamp, "sensor_log": os.path.basename(spath),
                              "started": datetime.now().strftime("%H:%M:%S"), "why": "", "verdict": "", "ok": None}
             self.lost_since = self.plc_lost_since = None
             self.last_seq = 1

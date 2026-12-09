@@ -83,11 +83,19 @@
 </section>
 
 <section class="card" id="planCard">
-  <h2>Test plan</h2>
+  <h2>Tests</h2>
+  <div class="row">
+    <select id="testSel"></select>
+    <button id="copyTest" title="A copy of this test under a new name">Copy as new&hellip;</button>
+    <button id="delTest">Delete</button>
+  </div>
+  <p id="testAbout" class="hint"></p>
   <div class="grid2">
+    <label>Name</label><input id="t_name" class="wide">
+    <label>Description</label><input id="t_about" class="wide">
     <label><input type="checkbox" id="do_holds"> Holds at these angles (deg)</label>
     <input id="angles" class="wide">
-    <label>Hold time at each angle (s)</label><input id="hold_s" size="6">
+    <label>Hold time at each angle and after each swing set (s)</label><span><input id="hold_s" size="7"> <span id="hold_h" class="muted"></span></span>
     <label>Moves between holds: speed (deg/s), acceleration (deg/s&sup2;)</label>
     <span><input id="move_v" size="5"> <input id="move_a" size="5"></span>
     <label>Limit: no target beyond &plusmn; (deg)</label><input id="limit" size="6">
@@ -98,10 +106,27 @@
     <tbody></tbody>
   </table>
   <div class="grid2">
-    <label><input type="checkbox" id="do_return"> Return hold at 0 at the end (s)</label><input id="final_s" size="6">
+    <label><input type="checkbox" id="do_return"> Return hold at 0 at the end (s)</label><input id="final_s" size="7">
+    <label>Log</label>
+    <select id="logMode"><option value="full">every sample (100 Hz)</option><option value="1s">1 s averages (long holds, no swings)</option></select>
   </div>
+  <details>
+    <summary>Limits of this test</summary>
+    <div class="grid2">
+      <label>Hold: sensor vs axis (deg)</label><input id="c_hold_tol" size="6">
+      <label>Hold: noise, 1 sigma (deg)</label><input id="c_noise_tol" size="6">
+      <label>Hold: drift within a hold; long holds: range of the 10-min means (deg)</label><input id="c_drift_tol" size="6">
+      <label>Hold: seconds not judged after arriving</label><input id="c_settle_s" size="6">
+      <label>Swing: p99 error (deg)</label><input id="c_dyn_tol" size="6">
+      <label>Swing: amplitude tolerance (%)</label><input id="c_amp_tol" size="6">
+      <label>Latency limit (ms)</label><input id="c_lat_tol" size="6">
+      <label>Angle scale tolerance (%)</label><input id="c_gain_tol" size="6">
+      <label>Gyro gain tolerance (%)</label><input id="c_rate_tol" size="6">
+      <label>Judge the rejection of sideways acceleration</label><input type="checkbox" id="c_accel_reject">
+    </div>
+  </details>
   <div class="row">
-    <button id="savePlan">Save plan</button>
+    <button id="savePlan">Save test</button>
     <span id="planMsg" class="msg"></span>
     <span class="grow"></span>
     <span class="muted">About <b id="planTime">-</b></span>
@@ -138,19 +163,6 @@
     </div>
     <div class="row"><button id="analyseBtn">Compare</button><span id="cmpMsg" class="msg"></span></div>
   </details>
-  <details>
-    <summary>Thresholds</summary>
-    <div class="grid2">
-      <label>Hold: sensor vs axis (deg)</label><input id="c_hold_tol" size="6">
-      <label>Hold: noise, 1 sigma (deg)</label><input id="c_noise_tol" size="6">
-      <label>Hold: drift within a hold (deg)</label><input id="c_drift_tol" size="6">
-      <label>Hold: seconds not judged after arriving</label><input id="c_settle_s" size="6">
-      <label>Swing: p99 error (deg)</label><input id="c_dyn_tol" size="6">
-      <label>Angle scale tolerance (%)</label><input id="c_gain_tol" size="6">
-      <label>Gyro gain tolerance (%)</label><input id="c_rate_tol" size="6">
-    </div>
-    <button id="saveCheck">Save thresholds</button>
-  </details>
   <div id="result" hidden>
     <h3 id="verdict"></h3>
     <table class="tbl" id="checks"><thead><tr><th>check</th><th>result</th><th>measured</th><th>limit</th></tr></thead><tbody></tbody></table>
@@ -159,7 +171,11 @@
     <h4>Holds</h4>
     <table class="tbl" id="holds"><thead><tr><th>run</th><th>target</th><th>axis</th><th>sensor</th><th>error</th><th>noise</th><th>drift</th><th>|a| g</th><th>gyro at rest</th><th>result</th></tr></thead><tbody></tbody></table>
     <h4>Swings</h4>
-    <table class="tbl" id="swingRes"><thead><tr><th>run</th><th>A</th><th>max speed</th><th>p99 error</th><th>max error</th><th>gyro p99 (deg/s)</th><th>acc. tilt p99</th><th>result</th></tr></thead><tbody></tbody></table>
+    <table class="tbl" id="swingRes"><thead><tr><th>run</th><th>A</th><th>max speed</th><th>p99 error</th><th>max error</th><th>amplitude</th><th>other angle p99</th><th>drift</th><th>gyro p99 (deg/s)</th><th>acc. tilt p99</th><th>result</th></tr></thead><tbody></tbody></table>
+    <div id="longBox" hidden>
+      <h4>Long holds (sensor &minus; axis, 10-minute means)</h4>
+      <table class="tbl" id="longRes"><thead><tr><th>angle</th><th>hours</th><th>first</th><th>last</th><th>range</th><th>the means (deg)</th></tr></thead><tbody></tbody></table>
+    </div>
     <h4>Notes</h4>
     <ul id="notes"></ul>
     <pre id="info"></pre>

@@ -1,9 +1,88 @@
 """The UI's settings file (rig_config.json beside the launcher): the PLC address, the sensor's
-port, the test plan, the comparison thresholds and where the logs go. Kept across upgrades by the installer."""
+port, the tests (each a plan, its limits and how it is logged) and where the logs go. Kept across upgrades by the installer."""
 import copy
 import json
+import math
 import os
 import threading
+
+def _sw(on, a, v, acc, n):
+    return {"on": on, "a": a, "v": v, "acc": acc, "n": n}
+
+
+OFF = _sw(False, 10.0, 10.0, 50, 5)
+
+# What every test is judged by unless it says otherwise.
+CHECK = {
+    "settle_s": 5.0,         # the first seconds of every hold are not judged
+    "hold_tol": 0.10,        # deg: sensor vs axis at every hold (zero = the first hold)
+    "noise_tol": 0.02,       # deg: 1 sigma at rest
+    "drift_tol": 0.05,       # deg: change within one hold; range of the 10-min means in a long hold
+    "dyn_tol": 0.50,         # deg: p99 error while swinging (latency taken out)
+    "amp_tol": 2.0,          # %: the swing's amplitude, sensor vs axis
+    "lat_tol": 50.0,         # ms: the sensor's latency (and its spread between swing sets <= 10 ms)
+    "rate_tol": 5.0,         # %: gyro gain against the axis speed
+    "gain_tol": 3.0,         # %: angle gain against the axis
+    "accel_reject": False,   # judge the rejection of sideways acceleration (the stress test)
+}
+
+
+def _plan(angles, hold_s, swings=(), final_s=30, move_v=10.0, move_a=50, do_return=True):
+    sw = list(swings) + [OFF] * (4 - len(swings))
+    return {"angles": angles, "hold_s": hold_s, "move_v": move_v, "move_a": move_a, "limit": 35.0,
+            "swings": sw, "final_s": final_s, "do_holds": bool(angles), "do_swings": any(x["on"] for x in sw),
+            "do_return": do_return, "axis_id": 0}
+
+
+def _ship(a, period, n):
+    """A swing set shaped like a ship's roll of amplitude a (deg) and period (s): the sine's peak
+    speed 2 pi a / T and peak acceleration a (2 pi / T)^2."""
+    w = 2 * math.pi / period
+    return _sw(True, a, round(a * w, 1), max(1, round(a * w * w)), n)
+
+
+# The standard tests, quick ones first, the overnight ones last. Kept in rig_config.json once
+# saved: edit, copy or delete them on the screen.
+TESTS = [
+    {"id": "quick", "name": "Quick check", "log": "full",
+     "about": "Before every session and for every new unit: alive, right and plausible. Holds at 0 and "
+              "+-10 deg, two short swing sets.",
+     "plan": _plan([0, 10, -10, 0], 20, [_sw(True, 5.0, 10.0, 50, 3), _sw(True, 15.0, 20.0, 100, 3)], 20),
+     "check": {}},
+    {"id": "static", "name": "Static accuracy", "log": "full",
+     "about": "A staircase 0 .. +30 .. 0 .. -30 .. 0 in 10 deg steps, 60 s each: accuracy at every angle "
+              "to the static grade (0.05 deg), the same angle reached from above and from below.",
+     "plan": _plan([0, 10, 20, 30, 20, 10, 0, -10, -20, -30, -20, -10, 0], 60, do_return=False),
+     "check": {"settle_s": 10.0, "hold_tol": 0.05, "drift_tol": 0.03}},
+    {"id": "ship", "name": "Ship roll", "log": "full",
+     "about": "Swings shaped like a ship's roll: 10 and 20 deg at 10 s, 30 deg at 8 s, 20 deg at 12 s, "
+              "10 cycles each. The angle must follow (amplitude 1 +- 2 %), latency <= 50 ms and steady.",
+     "plan": _plan([0], 30, [_ship(10.0, 10, 10), _ship(20.0, 10, 10), _ship(30.0, 8, 10), _ship(20.0, 12, 10)], 60),
+     "check": {}},
+    {"id": "stress", "name": "Acceleration stress", "log": "full",
+     "about": "The fastest swings the rig allows (60 deg/s, 400 deg/s2): the sideways acceleration at the "
+              "sensor (lever arm x angular acceleration) disturbs the raw accelerometer by several degrees; "
+              "the sensor's angle must stay within 0.5 deg.",
+     "plan": _plan([0], 20, [_sw(True, 5.0, 40.0, 400, 10), _sw(True, 10.0, 60.0, 400, 10),
+                             _sw(True, 20.0, 60.0, 400, 6), _sw(True, 30.0, 60.0, 400, 4)], 30),
+     "check": {"accel_reject": True}},
+    {"id": "axis2", "name": "Second axis (sensor turned 90 deg)", "log": "full",
+     "about": "Turn the sensor 90 deg on the arm first, so its other angle turns with the shaft. Holds "
+              "0 .. +-20 deg and two ship-roll swing sets.",
+     "plan": _plan([0, 10, 20, -10, -20, 0], 30, [_ship(10.0, 10, 5), _ship(20.0, 10, 5)], 30),
+     "check": {}},
+    {"id": "endurance", "name": "Endurance roll (1 h)", "log": "full",
+     "about": "One hour of 15 deg ship roll at 10 s: the error must not grow (first vs last minutes "
+              "within 0.25 deg), the stream must not stop. Leave it running.",
+     "plan": _plan([0], 60, [_ship(15.0, 10, 360)], 120),
+     "check": {}},
+    {"id": "drift", "name": "Drift at +-15 deg (24 h, overnight)", "log": "1s",
+     "about": "3 h at 0 (warm-up), 9 h at +15, 9 h at -15, 3 h at 0. Logged as 1 s averages. The "
+              "sensor-minus-axis must stay within 0.05 deg (range of its 10-min means) at each angle; "
+              "drift that only shows at an angle is a scale drift. Note the room temperature at start and end.",
+     "plan": _plan([0, 15, 15, 15, -15, -15, -15, 0], 10800, move_v=5.0, move_a=20, do_return=False),
+     "check": {"settle_s": 60.0}},
+]
 
 DEFAULTS = {
     "plc_host": "192.168.0.10",
@@ -13,33 +92,8 @@ DEFAULTS = {
         "port": "",              # COM port of the SST810 (or tcp:<host>:<port>); the last one used
         "baud": 115200,          # fixed: the sensor is set up for 115200, ASCII, 100 Hz, motion on
     },
-    "plan": {
-        "angles": [0, 10, 20, 30, 0, -10, -20, -30, 0],
-        "hold_s": 30,
-        "move_v": 10.0,          # deg/s
-        "move_a": 50,            # deg/s2
-        "limit": 35.0,           # deg
-        "swings": [
-            {"on": True, "a": 5.0, "v": 10.0, "acc": 50, "n": 5},
-            {"on": True, "a": 15.0, "v": 20.0, "acc": 100, "n": 5},
-            {"on": True, "a": 30.0, "v": 30.0, "acc": 100, "n": 5},
-            {"on": False, "a": 10.0, "v": 40.0, "acc": 300, "n": 10},
-        ],
-        "final_s": 60,
-        "do_holds": True,
-        "do_swings": True,
-        "do_return": True,
-        "axis_id": 0,
-    },
-    "check": {
-        "settle_s": 5.0,         # the first seconds of every hold are not judged
-        "hold_tol": 0.10,        # deg: sensor vs axis at every hold
-        "noise_tol": 0.02,       # deg: 1 sigma at rest
-        "drift_tol": 0.05,       # deg: change within one hold
-        "dyn_tol": 0.50,         # deg: p99 error while swinging (latency compensated)
-        "rate_tol": 5.0,         # %: gyro gain against the axis speed
-        "gain_tol": 3.0,         # %: angle gain against the axis
-    },
+    "test": "quick",           # the selected test
+    "tests": TESTS,
 }
 
 
@@ -79,6 +133,16 @@ class Config:
                     json.dump(self.data, fh, indent=2)
                 os.replace(tmp, self.path)
             return copy.deepcopy(self.data)
+
+    def test(self, tid=None):
+        """A test (the selected one by default), its check completed from CHECK."""
+        c = self.get()
+        tid = tid or c["test"]
+        for t in c["tests"]:
+            if t["id"] == tid:
+                t["check"] = dict(CHECK, **t.get("check", {}))
+                return t
+        raise ValueError("no test %r" % tid)
 
     def data_dir(self):
         d = self.get().get("data_dir") or ""
