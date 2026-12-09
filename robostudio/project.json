@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "name": "SST810_Rig",
+  "target": "arm9",
+  "host": "192.168.0.10",
+  "user": "root",
+  "note": "SST810 inclinometer test rig: ONE AKD axis (axis_id 0) turns the sensor under test through known angles; its drive feedback is the reference. No G-code, no I/O cards. The RoboPLC program (../roboplc) is the rig: it alone commands robocnc (shared-memory link) and runs the test plan the UI (../ui, a Modbus client of :502) sends. RoboStudio sets up the axis; it does not command motion while the PLC is linked. Units: degrees; unit_ratio 1 = motor degrees (direct drive). WITH A GEARBOX set unit_ratio = motor degrees per output degree (the gear ratio), and note its backlash. 0 deg must be the rig's level position: set the drive's homing method in RoboStudio so that Reference makes it so (for example: home at the current position, with the rig levelled). Soft limits +-35 deg, 60 deg/s, 400 deg/s2 (the test's own limits). PLACEHOLDERS to check on the rig: bus_pos (the AKD's EtherCAT address), the direction (reverse), the soft limits against the sensor cable.",
+  "settings": {
+    "auto_build": false,
+    "axis_ui": {
+      "0": {
+        "collapsed": false,
+        "tab": "settings",
+        "unit": "deg",
+        "vel": 10,
+        "acc": 50
+      }
+    },
+    "axesView": "row",
+    "axesOrder": "axis_id"
+  }
+}

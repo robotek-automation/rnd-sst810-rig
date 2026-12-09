@@ -1,0 +1,564 @@
+"""Compare the SST810 Monitor's CSV with the rig's log: does the sensor hold its angle, follow the
+axis, and do its rate and acceleration readings make sense? Plain Python (no numpy).
+
+The sensor log (SST810 Monitor, "Start CSV log"): unix_time (s, this PC's clock), angle_x_deg,
+angle_y_deg, acc_x/y/z (g), gyro_x/y/z (deg/s). The rig log (worker.py): t_unix (the same PC
+clock), act (1 move, 2 hold, 3 swing), run, target_deg, pos_deg (the drive's feedback: the
+reference), vel_dps.
+
+Where the sensor sits on the arm does not matter for the angle and the rate: every point of a
+rigid body turns by the same angle at the same rate. Only the accelerations see the lever arm
+(r * alpha sideways, r * omega^2 toward the shaft), which this uses as a plausibility check: the
+accelerometer's own tilt is disturbed by r * alpha, the sensor's (fused) angle must not be.
+"""
+import bisect
+import csv
+import math
+
+G = 9.80665
+
+
+# ---------------------------------------------------------------- small statistics
+def mean(x):
+    return sum(x) / len(x) if x else float("nan")
+
+
+def std(x):
+    if len(x) < 2:
+        return 0.0
+    m = mean(x)
+    return math.sqrt(sum((v - m) ** 2 for v in x) / (len(x) - 1))
+
+
+def pct(x, p):
+    if not x:
+        return float("nan")
+    s = sorted(x)
+    k = (len(s) - 1) * p / 100.0
+    i = int(k)
+    return s[i] if i + 1 >= len(s) else s[i] + (s[i + 1] - s[i]) * (k - i)
+
+
+def linreg(x, y):
+    """slope, intercept, r of y = slope * x + intercept."""
+    n = len(x)
+    if n < 3:
+        return float("nan"), float("nan"), 0.0
+    mx, my = mean(x), mean(y)
+    sxx = sum((a - mx) ** 2 for a in x)
+    syy = sum((b - my) ** 2 for b in y)
+    sxy = sum((a - mx) * (b - my) for a, b in zip(x, y))
+    if sxx <= 0 or syy <= 0:
+        return float("nan"), float("nan"), 0.0
+    k = sxy / sxx
+    return k, my - k * mx, sxy / math.sqrt(sxx * syy)
+
+
+def fnum(v, nd=3):
+    if v is None or (isinstance(v, float) and (math.isnan(v) or math.isinf(v))):
+        return None
+    return round(v, nd)
+
+
+# ---------------------------------------------------------------- loading
+def _f(s):
+    try:
+        return float(s) if s not in ("", None) else None
+    except ValueError:
+        return None
+
+
+def load_rig(path):
+    rows = []
+    with open(path, newline="", encoding="utf-8") as fh:
+        for r in csv.DictReader(fh):
+            t = _f(r.get("t_unix"))
+            if t is None:
+                continue
+            rows.append({"t": t, "act": int(r["act"]), "run": int(r["run"]), "seq": int(r["seq"]),
+                         "target": float(r["target_deg"]), "pos": float(r["pos_deg"]),
+                         "vel": float(r["vel_dps"])})
+    rows.sort(key=lambda r: r["t"])
+    return rows
+
+
+SENSOR_COLS = ("angle_x_deg", "angle_y_deg", "acc_x", "acc_y", "acc_z", "gyro_x", "gyro_y", "gyro_z")
+
+
+def load_sensor(lines, t0=None, t1=None):
+    """lines: an iterable of text lines of the Monitor's CSV. Keeps [t0, t1] only."""
+    out = {"t": []}
+    for c in SENSOR_COLS:
+        out[c] = []
+    rd = csv.DictReader(lines)
+    if not rd.fieldnames or "unix_time" not in rd.fieldnames:
+        raise ValueError("this is not an SST810 Monitor log (no unix_time column)")
+    for r in rd:
+        t = _f(r.get("unix_time"))
+        if t is None or (t0 is not None and t < t0) or (t1 is not None and t > t1):
+            continue
+        out["t"].append(t)
+        for c in SENSOR_COLS:
+            out[c].append(_f(r.get(c)))
+    order = sorted(range(len(out["t"])), key=lambda i: out["t"][i])
+    if order != list(range(len(order))):
+        for k in out:
+            out[k] = [out[k][i] for i in order]
+    return out
+
+
+class Series:
+    """One sensor column, interpolated at any time (None outside the data or across a gap)."""
+
+    def __init__(self, t, v, gap=0.1):
+        pairs = [(a, b) for a, b in zip(t, v) if b is not None]
+        self.t = [a for a, _ in pairs]
+        self.v = [b for _, b in pairs]
+        self.gap = gap
+
+    def __bool__(self):
+        return len(self.t) > 10
+
+    def at(self, x):
+        t = self.t
+        i = bisect.bisect_left(t, x)
+        if i <= 0 or i >= len(t):
+            return None
+        t0, t1 = t[i - 1], t[i]
+        if t1 - t0 > self.gap:
+            return None
+        k = (x - t0) / (t1 - t0) if t1 > t0 else 0.0
+        return self.v[i - 1] + (self.v[i] - self.v[i - 1]) * k
+
+
+# ---------------------------------------------------------------- the comparison
+def segments(rig):
+    """The holds and swings of the rig log: [{"run", "act", "rows"}] in time order."""
+    segs = []
+    for r in rig:
+        if r["act"] not in (2, 3) or r["run"] <= 0:
+            continue
+        if segs and segs[-1]["run"] == r["run"] and segs[-1]["act"] == r["act"]:
+            segs[-1]["rows"].append(r)
+        else:
+            segs.append({"run": r["run"], "act": r["act"], "rows": [r]})
+    return [s for s in segs if len(s["rows"]) >= 5]
+
+
+def analyse(rig, sensor, check):
+    """rig: load_rig(); sensor: load_sensor(); check: config 'check'. Returns the report dict."""
+    rep = {"ok": True, "verdict": "", "checks": [], "holds": [], "swings": [], "notes": [], "info": {},
+           "plot": None}
+
+    def chk(name, passed, value, limit, why=""):
+        rep["checks"].append({"name": name, "result": passed, "value": value, "limit": limit, "why": why})
+
+    if len(rig) < 20:
+        raise ValueError("the rig log has almost no samples")
+    st = sensor["t"]
+    if len(st) < 50:
+        raise ValueError("the sensor log has no samples in the time of the rig log (%s .. %s): "
+                         "were both logs taken at the same time, on this PC?"
+                         % (_clock(rig[0]["t"]), _clock(rig[-1]["t"])))
+    rt0, rt1 = rig[0]["t"], rig[-1]["t"]
+    cover = (min(st[-1], rt1) - max(st[0], rt0)) / max(1e-9, rt1 - rt0)
+    rep["info"]["rig_from"], rep["info"]["rig_to"] = _clock(rt0), _clock(rt1)
+    rep["info"]["sensor_from"], rep["info"]["sensor_to"] = _clock(st[0]), _clock(st[-1])
+    rep["info"]["coverage_pct"] = fnum(100 * cover, 1)
+
+    # ---- the sensor's stream: rate and gaps
+    dts = [b - a for a, b in zip(st, st[1:])]
+    rate = (len(st) - 1) / (st[-1] - st[0]) if st[-1] > st[0] else 0.0
+    gaps = sum(1 for d in dts if d > 0.05)
+    rep["info"]["sensor_rate_hz"] = fnum(rate, 1)
+    rep["info"]["sensor_gaps_50ms"] = gaps
+    chk("Sensor stream", rate >= 90 and gaps <= max(3, len(st) // 20000),
+        "%.1f Hz, %d gaps > 50 ms" % (rate, gaps), ">= 90 Hz, no gaps",
+        "the Monitor must log the whole test at its full rate")
+
+    ser = {c: Series(st, sensor[c]) for c in SENSOR_COLS}
+    segs = segments(rig)
+    holds = [s for s in segs if s["act"] == 2]
+    swings = [s for s in segs if s["act"] == 3]
+    if not holds:
+        raise ValueError("the rig log has no holds: run the test from the UI (Start)")
+
+    # ---- which sensor angle turns with the axis, and which way: fitted on the holds (standing
+    # still, no latency, no lever arm), or on everything when the holds are all at one angle
+    settle = float(check["settle_s"])
+    still = []
+    for s in holds:
+        t_a = s["rows"][0]["t"]
+        still += [r for r in s["rows"] if r["t"] >= t_a + settle]
+    if len({round(r["target"], 3) for r in still}) < 2:
+        still = rig[::2]
+    best = None
+    for c in ("angle_x_deg", "angle_y_deg"):
+        xs, ys = [], []
+        for r in still:
+            v = ser[c].at(r["t"])
+            if v is not None:
+                xs.append(r["pos"])
+                ys.append(v)
+        k, b, rr = linreg(xs, ys)
+        if not math.isnan(k) and (best is None or abs(rr) > abs(best[3])):
+            best = (c, k, b, rr)
+    if best is None:
+        raise ValueError("the axis did not move during the sensor log (nothing to compare)")
+    ang_col, gain, _, rcorr = best
+    sign = 1.0 if gain > 0 else -1.0
+    other_col = "angle_y_deg" if ang_col == "angle_x_deg" else "angle_x_deg"
+    rep["info"]["angle"] = "%s%s" % ("" if sign > 0 else "-", ang_col.replace("_deg", ""))
+    rep["info"]["angle_gain"] = fnum(abs(gain), 4)
+    rep["info"]["angle_corr"] = fnum(abs(rcorr), 5)
+    gtol = float(check["gain_tol"]) / 100.0
+    chk("Angle scale", abs(abs(gain) - 1) <= gtol, "%.4f" % abs(gain), "1 +- %.3f" % gtol,
+        "a sensor that turns 1 deg must read 1 deg; off = a scale error, or the sensor's axis is not "
+        "parallel to the motor shaft (cos of the misalignment)")
+
+    # ---- latency: the time shift that best lines the sensor angle up with the axis
+    tau = 0.0
+    sw_rows = [r for s in swings for r in s["rows"]]
+    if sw_rows:
+        def cost(lag):
+            d = []
+            for r in sw_rows[::2]:
+                v = ser[ang_col].at(r["t"] + lag)
+                if v is not None:
+                    d.append(sign * v - r["pos"])
+            return std(d) if len(d) > 20 else float("inf")
+        cands = [i * 0.005 for i in range(-60, 101)]
+        tau = min(cands, key=cost)
+        tau = min([tau + i * 0.001 for i in range(-5, 6)], key=cost)
+    rep["info"]["latency_ms"] = fnum(tau * 1000, 0)
+    if sw_rows:
+        chk("Latency", -0.02 <= tau <= 0.2, "%.0f ms" % (tau * 1000), "0 .. 200 ms",
+            "how late the sensor's angle follows the axis (the PC's receive time included)")
+
+    # ---- the accelerometer's own tilt: which pair of axes, which way (fitted on the holds)
+    acc_tilt = _acc_tilt(ser, holds, ang_col, sign, check)
+    rep["info"]["acc_tilt"] = acc_tilt["name"] if acc_tilt else None
+
+    # ---- holds
+    offset = None
+    for s in holds:
+        rows = s["rows"]
+        t_a, t_b = rows[0]["t"], rows[-1]["t"]
+        win0 = t_a + settle if t_b - t_a > 2 * settle else t_a + (t_b - t_a) / 2
+        w = [r for r in rows if r["t"] >= win0]
+        sv = [v for v in (ser[ang_col].at(r["t"]) for r in w) if v is not None]
+        sv = [sign * v for v in sv]
+        if len(sv) < 10:
+            continue
+        pos = mean([r["pos"] for r in w])
+        m = mean(sv)
+        third = max(1, len(sv) // 3)
+        drift = mean(sv[-third:]) - mean(sv[:third])
+        if offset is None:
+            offset = m - pos
+        h = {"run": s["run"], "target": fnum(rows[0]["target"], 3), "axis": fnum(pos, 4),
+             "sensor": fnum(m - offset, 4), "err": fnum(m - offset - pos, 4), "noise": fnum(std(sv), 4),
+             "drift": fnum(drift, 4), "secs": fnum(w[-1]["t"] - w[0]["t"], 1)}
+        # the other angle (cross-axis) and the gyro at rest
+        ov = [v for v in (ser[other_col].at(r["t"]) for r in w) if v is not None]
+        h["other"] = fnum(mean(ov), 3) if ov else None
+        gy = []
+        for c in ("gyro_x", "gyro_y", "gyro_z"):
+            vals = [v for v in (ser[c].at(r["t"]) for r in w) if v is not None]
+            if vals:
+                gy.append(abs(mean(vals)))
+        h["gyro_rest"] = fnum(max(gy), 3) if gy else None
+        gn = _gnorm(ser, w)
+        h["g"] = fnum(gn, 4) if gn is not None else None
+        if acc_tilt:
+            av = [v for v in (acc_tilt["at"](r["t"]) for r in w) if v is not None]
+            h["acc_tilt_err"] = fnum(mean(av) - acc_tilt["offset"] - pos, 3) if av else None
+        h["frozen"] = _frozen(sv)
+        h["pass"] = (abs(h["err"]) <= check["hold_tol"] and h["noise"] <= check["noise_tol"] and
+                     abs(h["drift"]) <= check["drift_tol"])
+        rep["holds"].append(h)
+    if not rep["holds"]:
+        raise ValueError("no hold has sensor data")
+    rep["info"]["offset"] = fnum(offset, 4)
+    bad = [h for h in rep["holds"] if not h["pass"]]
+    worst = max(rep["holds"], key=lambda h: abs(h["err"]))
+    chk("Holds: angle", all(abs(h["err"]) <= check["hold_tol"] for h in rep["holds"]),
+        "worst %+.3f deg at %g deg" % (worst["err"], worst["target"]), "+- %g deg" % check["hold_tol"],
+        "standing still at each angle, the sensor must read the axis' angle (its zero = the first hold)")
+    wn = max(h["noise"] for h in rep["holds"])
+    chk("Holds: noise", wn <= check["noise_tol"], "%.4f deg (1 sigma)" % wn, "<= %g deg" % check["noise_tol"])
+    wd = max(rep["holds"], key=lambda h: abs(h["drift"]))
+    chk("Holds: steady", abs(wd["drift"]) <= check["drift_tol"], "%+.4f deg in one hold" % wd["drift"],
+        "+- %g deg" % check["drift_tol"], "the reading must not creep while the axis stands still")
+    zeros = [h for h in rep["holds"] if abs(h["target"]) < 1e-6]
+    if len(zeros) >= 2:
+        dz = zeros[-1]["err"] - zeros[0]["err"]
+        rep["info"]["zero_change"] = fnum(dz, 4)
+        chk("Zero after the motion", abs(dz) <= check["hold_tol"], "%+.4f deg" % dz,
+            "+- %g deg" % check["hold_tol"], "the last hold at 0 against the first")
+    if any(h["frozen"] for h in rep["holds"]) and all(h["noise"] == 0 for h in rep["holds"]):
+        rep["notes"].append("The angle does not change at all while standing (no noise): the output may "
+                            "be held or heavily filtered.")
+    gs = [h["g"] for h in rep["holds"] if h["g"] is not None]
+    if gs:
+        chk("Accelerometer at rest", all(abs(g - 1) <= 0.03 for g in gs),
+            "|a| %.3f .. %.3f g" % (min(gs), max(gs)), "1 +- 0.03 g", "standing still it can only feel gravity")
+    if acc_tilt:
+        ae = [h["acc_tilt_err"] for h in rep["holds"] if h.get("acc_tilt_err") is not None]
+        if ae:
+            chk("Accelerometer tilt at rest", max(abs(a) for a in ae) <= max(0.3, 3 * check["hold_tol"]),
+                "worst %+.3f deg" % max(ae, key=abs), "+- %g deg" % max(0.3, 3 * check["hold_tol"]),
+                "at rest the raw accelerometer's tilt must agree with the angle (they are the same physics)")
+    gr = [h["gyro_rest"] for h in rep["holds"] if h["gyro_rest"] is not None]
+    if gr:
+        chk("Gyro at rest", max(gr) <= 0.5, "%.3f deg/s" % max(gr), "<= 0.5 deg/s",
+            "standing still it must read about 0")
+
+    # ---- swings
+    gyro = None
+    if sw_rows:
+        gyro = _gyro_map(ser, sw_rows, tau)
+        if gyro:
+            # the gyro's own latency (its filter is not the angle's)
+            def gcost(lag):
+                d = [gyro["sign"] * g - r["vel"] for r in sw_rows[::2]
+                     for g in (gyro["at"](r["t"] + lag),) if g is not None]
+                return std(d) if len(d) > 20 else float("inf")
+            tg = min([i * 0.005 for i in range(-60, 101)], key=gcost)
+            tg = min([tg + i * 0.001 for i in range(-5, 6)], key=gcost)
+            gyro = _gyro_map(ser, sw_rows, tg)
+            gyro["lag"] = tg
+        rep["info"]["gyro"] = gyro["name"] if gyro else None
+        rep["info"]["gyro_gain"] = fnum(gyro["gain"], 4) if gyro else None
+        rep["info"]["gyro_latency_ms"] = fnum(gyro["lag"] * 1000, 0) if gyro else None
+        alpha = _alpha(rig)
+        lever = []
+        for s in swings:
+            rows = s["rows"]
+            e, eg, ea, vmax = [], [], [], 0.0
+            frozen_vals = []
+            for r in rows:
+                v = ser[ang_col].at(r["t"] + tau)
+                if v is None:
+                    continue
+                frozen_vals.append(v)
+                e.append(sign * v - offset - r["pos"])
+                vmax = max(vmax, abs(r["vel"]))
+                if gyro:
+                    g = gyro["at"](r["t"] + gyro["lag"])
+                    if g is not None:
+                        eg.append(gyro["sign"] * g - r["vel"])
+                if acc_tilt:
+                    a = acc_tilt["at"](r["t"] + tau)
+                    if a is not None:
+                        ea.append(a - acc_tilt["offset"] - r["pos"])
+                        al = alpha.get(r["t"])
+                        if al is not None:
+                            lever.append((math.radians(al), math.radians(a - acc_tilt["offset"] - r["pos"]) * G))
+            if len(e) < 10:
+                continue
+            ae = [abs(x) for x in e]
+            sw = {"run": s["run"], "amp": fnum(max(abs(r["target"]) for r in rows), 2), "vmax": fnum(vmax, 1),
+                  "p99": fnum(pct(ae, 99), 3), "max": fnum(max(ae), 3), "rms": fnum(math.sqrt(mean([x * x for x in e])), 3),
+                  "rate_p99": fnum(pct([abs(x) for x in eg], 99), 2) if eg else None,
+                  "acc_tilt_p99": fnum(pct([abs(x) for x in ea], 99), 3) if ea else None,
+                  "frozen": _frozen(frozen_vals)}
+            sw["pass"] = sw["p99"] <= check["dyn_tol"] and not sw["frozen"]
+            rep["swings"].append(sw)
+        if rep["swings"]:
+            worst = max(rep["swings"], key=lambda s: s["p99"])
+            chk("Swings: angle", all(s["p99"] <= check["dyn_tol"] for s in rep["swings"]),
+                "worst p99 %.3f deg (A %g deg, %g deg/s)" % (worst["p99"], worst["amp"], worst["vmax"]),
+                "<= %g deg" % check["dyn_tol"], "while moving the sensor's angle must follow the axis "
+                "(its latency taken out)")
+            if any(s["frozen"] for s in rep["swings"]):
+                chk("Swings: output alive", False, "the angle repeats the same value", "changes every sample",
+                    "a reading that does not change while the axis moves is held or stale")
+        if gyro:
+            rt = float(check["rate_tol"]) / 100.0
+            gp = [s["rate_p99"] for s in rep["swings"] if s["rate_p99"] is not None]
+            chk("Gyro rate", abs(gyro["gain"] - 1) <= rt and gyro["corr"] >= 0.98,
+                "gain %.3f, correlation %.4f, worst p99 %.2f deg/s" % (gyro["gain"], gyro["corr"], max(gp) if gp else 0),
+                "1 +- %.2f, >= 0.98" % rt, "the gyro must read the axis' speed (deg/s), wherever it sits on the arm")
+        else:
+            chk("Gyro rate", False, "no gyro values in the sensor log", "",
+                "switch on the motion values in the Monitor (Set up sensor)")
+        # the accelerometer feels the lever arm: its own tilt is off by about r * alpha / g
+        accs = [s["acc_tilt_p99"] for s in rep["swings"] if s["acc_tilt_p99"] is not None]
+        if accs:
+            pa, ps = max(accs), max(s["p99"] for s in rep["swings"])
+            rep["info"]["acc_tilt_p99_swing"] = fnum(pa, 3)
+            if len(lever) > 30:
+                k, _, rr = linreg([a for a, _ in lever], [b for _, b in lever])
+                if not math.isnan(k):
+                    rep["info"]["lever_arm_m"] = fnum(abs(k), 3)
+                    rep["info"]["lever_arm_corr"] = fnum(abs(rr), 3)
+            if pa >= 3 * ps and pa > 0.2:
+                rep["notes"].append("While swinging, the raw accelerometer's tilt was off by up to %.2f deg "
+                                    "(the lever arm), the sensor's angle by %.2f deg: its fusion filter "
+                                    "rejects the sideways acceleration." % (pa, ps))
+            elif pa <= 0.2:
+                rep["notes"].append("The swings hardly disturbed the raw accelerometer (%.2f deg): too little "
+                                    "sideways acceleration to show that the fusion filter works. Faster "
+                                    "accelerations or a longer arm stress it more." % pa)
+            else:
+                rep["notes"].append("While swinging, the sensor's angle error (%.2f deg) was not much smaller "
+                                    "than the raw accelerometer's (%.2f deg): the angle may be mostly "
+                                    "accelerometer tilt, not a dynamic (gyro-fused) angle." % (ps, pa))
+    else:
+        rep["notes"].append("No swings in the rig log: only the static checks ran.")
+
+    rep["info"]["holds"] = len(rep["holds"])
+    rep["info"]["swings"] = len(rep["swings"])
+    rep["ok"] = all(c["result"] for c in rep["checks"])
+    rep["verdict"] = ("PASS: the sensor holds its angle and its readings agree with the axis"
+                      if rep["ok"] else "FAIL: see the checks marked FAIL")
+    rep["plot"] = _plot(rig, ser, ang_col, sign, offset, tau, gyro)
+    return rep
+
+
+def _clock(t):
+    import time
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
+
+
+def _frozen(vals):
+    """A reading that repeats the same value for most samples (held, stale)."""
+    if len(vals) < 20:
+        return False
+    same = sum(1 for a, b in zip(vals, vals[1:]) if a == b)
+    return same > 0.8 * (len(vals) - 1)
+
+
+def _gnorm(ser, rows):
+    vals = []
+    for r in rows:
+        a = [ser[c].at(r["t"]) for c in ("acc_x", "acc_y", "acc_z")]
+        if None not in a:
+            vals.append(math.sqrt(sum(x * x for x in a)))
+    return mean(vals) if vals else None
+
+
+def _acc_tilt(ser, holds, ang_col, sign, check):
+    """The accelerometer's own tilt about the axis that turns: atan2(across, gravity), where
+    'gravity' is the acceleration axis that carries most of 1 g at rest and 'across' is the
+    other one that follows the angle best (and which way)."""
+    if not (ser["acc_x"] and ser["acc_y"] and ser["acc_z"]):
+        return None
+    pts = []
+    settle = float(check["settle_s"])
+    for s in holds:
+        rows = [r for r in s["rows"] if r["t"] >= s["rows"][0]["t"] + settle] or s["rows"]
+        pts += rows[::5]
+    first = [r for r in holds[0]["rows"]]
+    rest = {}
+    for c in ("acc_x", "acc_y", "acc_z"):
+        v = [x for x in (ser[c].at(r["t"]) for r in first) if x is not None]
+        rest[c] = mean(v) if v else 0.0
+    q = max(rest, key=lambda c: abs(rest[c]))
+    if abs(rest[q]) < 0.7:
+        return None
+    sq = 1.0 if rest[q] > 0 else -1.0
+    best = None
+    for p in ("acc_x", "acc_y", "acc_z"):
+        if p == q:
+            continue
+        xs, ys = [], []
+        for r in pts:
+            a, b = ser[p].at(r["t"]), ser[q].at(r["t"])
+            if a is None or b is None:
+                continue
+            xs.append(r["pos"])
+            ys.append(math.degrees(math.atan2(a, sq * b)))
+        k, _, rr = linreg(xs, ys)
+        if not math.isnan(k) and (best is None or abs(rr) > abs(best[2])):
+            best = (p, k, rr)
+    if best is None or abs(best[2]) < 0.9:
+        return None
+    p, k, _ = best
+    sg = 1.0 if k > 0 else -1.0
+
+    def at(t):
+        a, b = ser[p].at(t), ser[q].at(t)
+        return None if a is None or b is None else sg * math.degrees(math.atan2(a, sq * b))
+
+    # its zero: against the axis over the first hold
+    d = [v - r["pos"] for r in first for v in (at(r["t"]),) if v is not None]
+    return {"name": "%satan2(%s, %s%s)" % ("" if sg > 0 else "-", p, "" if sq > 0 else "-", q), "at": at,
+            "offset": mean(d) if d else 0.0}
+
+
+def _gyro_map(ser, rows, tau):
+    best = None
+    for c in ("gyro_x", "gyro_y", "gyro_z"):
+        if not ser[c]:
+            continue
+        xs, ys = [], []
+        for r in rows:
+            v = ser[c].at(r["t"] + tau)
+            if v is not None:
+                xs.append(r["vel"])
+                ys.append(v)
+        k, _, rr = linreg(xs, ys)
+        if not math.isnan(k) and (best is None or abs(rr) > abs(best[2])):
+            best = (c, k, rr)
+    if best is None:
+        return None
+    c, k, rr = best
+    sg = 1.0 if k > 0 else -1.0
+    return {"name": "%s%s" % ("" if sg > 0 else "-", c), "sign": sg, "gain": abs(k), "corr": abs(rr),
+            "at": ser[c].at}
+
+
+def _alpha(rig):
+    """The axis' angular acceleration (deg/s2) at each rig sample, from its speed."""
+    out = {}
+    for a, b, c in zip(rig, rig[1:], rig[2:]):
+        dt = c["t"] - a["t"]
+        if 0 < dt < 0.2:
+            out[b["t"]] = (c["vel"] - a["vel"]) / dt
+    return out
+
+
+def _plot(rig, ser, ang_col, sign, offset, tau, gyro, n=1500):
+    step = max(1, len(rig) // n)
+    t0 = rig[0]["t"]
+    p = {"t": [], "axis": [], "sensor": [], "err": [], "vel": [], "gyro": [], "act": []}
+    for r in rig[::step]:
+        v = ser[ang_col].at(r["t"] + tau)
+        p["t"].append(round(r["t"] - t0, 3))
+        p["axis"].append(round(r["pos"], 4))
+        p["sensor"].append(None if v is None else round(sign * v - offset, 4))
+        p["err"].append(None if v is None else round(sign * v - offset - r["pos"], 4))
+        p["vel"].append(round(r["vel"], 3))
+        g = gyro["at"](r["t"] + gyro["lag"]) if gyro else None
+        p["gyro"].append(None if g is None else round(gyro["sign"] * g, 3))
+        p["act"].append(r["act"])
+    return p
+
+
+def report_text(rep, rig_name, sensor_name):
+    """The report as plain text (saved beside the logs)."""
+    L = ["SST810 rig test report", "======================", "",
+         "Rig log:    %s" % rig_name, "Sensor log: %s" % sensor_name, "", rep["verdict"], ""]
+    for c in rep["checks"]:
+        L.append("%-28s %-5s %s   (limit %s)" % (c["name"], "PASS" if c["result"] else "FAIL", c["value"], c["limit"]))
+    L += ["", "Holds (deg):", "  run  target     axis   sensor      err    noise    drift   result"]
+    for h in rep["holds"]:
+        L.append("  %3d  %6.2f  %7.3f  %7.3f  %+7.3f  %7.4f  %+7.4f   %s" % (
+            h["run"], h["target"], h["axis"], h["sensor"], h["err"], h["noise"], h["drift"],
+            "PASS" if h["pass"] else "FAIL"))
+    if rep["swings"]:
+        L += ["", "Swings:", "  run   A deg  vmax deg/s  p99 err  max err  rate p99 deg/s  acc-tilt p99   result"]
+        for s in rep["swings"]:
+            L.append("  %3d  %6.2f  %10.1f  %7.3f  %7.3f  %14s  %12s   %s" % (
+                s["run"], s["amp"], s["vmax"], s["p99"], s["max"],
+                "-" if s["rate_p99"] is None else "%.2f" % s["rate_p99"],
+                "-" if s["acc_tilt_p99"] is None else "%.3f" % s["acc_tilt_p99"],
+                "PASS" if s["pass"] else "FAIL"))
+    L += ["", "Details:"]
+    for k, v in rep["info"].items():
+        L.append("  %-22s %s" % (k, v))
+    if rep["notes"]:
+        L += ["", "Notes:"] + ["  - " + n for n in rep["notes"]]
+    return "\r\n".join(L) + "\r\n"

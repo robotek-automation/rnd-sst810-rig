@@ -1,0 +1,26 @@
+{
+  "_comment": "SST810 rig: no I/O cards (the card plugin is off in plugins.conf).",
+  "io_window": {
+    "bool_input_base": 100,
+    "bool_output_base": 100,
+    "int_input_base": 100,
+    "int_output_base": 100,
+    "health_int_input_base": 200
+  },
+  "bus": {
+    "serial_port": "/dev/ttyS1",
+    "polling_period_ms": 20,
+    "startup_delay_ms": 0,
+    "init_retries": 1,
+    "init_retry_gap_ms": 200,
+    "reprobe_period_s": 0,
+    "response_timeout_ms": 10,
+    "interframe_us": 300,
+    "tx_retries": 0,
+    "dead_after_consec_errs": 10,
+    "cycle_retry_rounds": 1,
+    "baud": 115200,
+    "checksum": "xor"
+  },
+  "cards": []
+}

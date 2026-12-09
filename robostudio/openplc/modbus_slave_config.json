@@ -1,0 +1,8 @@
+{
+  "_comment": "Native Modbus TCP slave - v3-compatible map over the PLC image.",
+  "_comment_map": "FC2=%IX (bit addr 8*byte+bit), FC1/5/15=%QX, FC4=%IW, FC3/6/16=%QW.",
+  "_comment_port": "Port 502 needs root (plc_main runs as root). Use 5020+ for tests.",
+  "bind": "0.0.0.0",
+  "port": 502,
+  "max_clients": 4
+}

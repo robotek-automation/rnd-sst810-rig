@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "mode": "production",
+  "location": "target",
+  "gcode_dir": "/home/root/robocnc/gcodes",
+  "cfg_dir": "/home/root/robocnc/cfg",
+  "ip": "192.168.0.10",
+  "ethercat_port": "eth0",
+  "hmi_port": 1502,
+  "control_freq": 1000,
+  "drive_fsm": "handshake",
+  "stagger_ms": 0,
+  "drive_connect": "manual",
+  "auto_rebuild_timeout_s": 200,
+  "keep_positions": false,
+  "_comment1": "SST810 rig: one AKD drive over EtherCAT on eth0. No G-code programs: the RoboPLC program commands every motion (motion tasks over the shared-memory link).",
+  "_comment2": "drive_connect=manual: the PLC connects the drives (DRIVE_CONNECT_REQ 2057) after INIT, when the UI switches the rig on."
+}

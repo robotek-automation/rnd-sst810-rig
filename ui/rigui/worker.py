@@ -1,0 +1,259 @@
+"""The PLC link: one thread, one Modbus/TCP connection to the rig's PLC (:502).
+
+20 times a second it reads the PLC's status block (200..226) and, while a log is open, writes
+one row per NEW position sample (the PLC publishes the board time of each sample; a read that
+returns the same sample twice adds no row). Every 0.5 s it changes the heartbeat: the PLC stops
+a running test when the UI is gone for 3 s. Commands and the plan go out from the same thread.
+
+TIME OF A SAMPLE. The rig log is compared with the SST810 Monitor's log, which stamps every
+sensor reading with this PC's clock. A sample's PC time is its board time plus the board-to-PC
+offset; the offset is the smallest (PC receive time - board time) seen over the last 10 s, i.e.
+the poll that came back fastest. So a slow poll does not shift its sample in time.
+"""
+import collections
+import csv
+import json
+import os
+import queue
+import threading
+import time
+from datetime import datetime
+
+from . import contract as C
+from .modbus import ModbusError, ModbusTCP, s16
+
+POLL_S = 0.05
+HEARTBEAT_S = 0.5
+LOG_FIELDS = ["t_unix", "t_board_ms", "seq", "phase", "act", "run", "step", "cycle",
+              "target_deg", "pos_deg", "cmd_deg", "vel_dps"]
+
+
+def dint(lo, hi):
+    v = ((hi & 0xFFFF) << 16) | (lo & 0xFFFF)
+    return v - (1 << 32) if v & 0x80000000 else v
+
+
+def decode(regs):
+    """The status block (registers 200..OUT_END) -> a dict."""
+    r = {n: s16(regs[a - C.OUT_BASE]) for n, a, _ in C.UI_OUT}
+    g = lambda n: regs[C.OUT[n] - C.OUT_BASE]  # noqa: E731
+    f = r["S_FLAGS"] & 0xFFFF
+    return {
+        "scan": r["S_SCAN"] & 0xFFFF,
+        "machine": r["S_MACHINE"],
+        "machine_text": C.MACHINE.get(r["S_MACHINE"], str(r["S_MACHINE"])),
+        "link": bool(f & 1), "enabled": bool(f & 2), "homed": bool(f & 4), "moving": bool(f & 8),
+        "drives": bool(f & 16), "ready": bool(f & 32), "on": bool(f & 64),
+        "seq": r["S_SEQ"], "seq_text": C.SEQ_STATE.get(r["S_SEQ"], str(r["S_SEQ"])),
+        "err": r["S_ERR"], "err_text": C.ERR.get(r["S_ERR"], str(r["S_ERR"])),
+        "phase": r["S_PHASE"], "phase_text": C.PHASE.get(r["S_PHASE"], ""),
+        "act": r["S_ACT"], "act_text": C.ACT.get(r["S_ACT"], ""),
+        "step": r["S_STEP"], "cycle": r["S_CYCLE"], "run": r["S_RUN"], "nruns": r["S_NRUNS"],
+        "left_s": r["S_LEFT"] / 10.0,
+        "cmd_last": r["S_CMD_LAST"], "refused": r["S_REFUSED"],
+        "refused_text": C.ERR.get(r["S_REFUSED"], ""), "cmd_count": r["S_CMD_COUNT"] & 0xFFFF,
+        "nc_status": r["S_NC_STATUS"], "addr": r["S_ADDR"],
+        "pos": dint(g("S_POS_LO"), g("S_POS_HI")) / 1e6,
+        "cmdpos": dint(g("S_CMDPOS_LO"), g("S_CMDPOS_HI")) / 1e6,
+        "vel": dint(g("S_VEL_LO"), g("S_VEL_HI")) / 1e3,
+        "target": dint(g("S_TGT_LO"), g("S_TGT_HI")) / 1e6,
+        "board_ms": dint(g("S_TMS_LO"), g("S_TMS_HI")),
+    }
+
+
+def plan_registers(plan):
+    """The plan (config 'plan') -> [(address, [words])] for the PLC's GVL_UI_IN."""
+    w = lambda v: int(round(v)) & 0xFFFF  # noqa: E731
+    angles = [float(a) for a in plan["angles"]][:C.N_ANG]
+    swings = [s for s in plan["swings"] if s.get("on")][:C.N_SW]
+    phases = (1 if plan.get("do_holds") else 0) | (2 if plan.get("do_swings") else 0) | \
+             (4 if plan.get("do_return") else 0)
+    head = [w(plan["hold_s"]), w(float(plan["move_v"]) * 10), w(plan["move_a"]),
+            w(float(plan["limit"]) * 100), len(angles), len(swings), phases, 0,
+            w(plan["final_s"]), w(plan.get("axis_id", 0))]
+    angs = [w(a * 100) for a in angles] + [0] * (C.N_ANG - len(angles))
+    sw = []
+    for s in swings:
+        sw += [w(float(s["a"]) * 100), w(float(s["v"]) * 10), w(s["acc"]), w(s["n"])]
+    sw += [0] * (4 * C.N_SW - len(sw))
+    return [(C.IN["P_HOLD_S"], head), (C.IN["P_ANG_00"], angs), (C.IN["P_SW0_A"], sw)]
+
+
+class RigLink(threading.Thread):
+    def __init__(self, config):
+        super().__init__(daemon=True)
+        self.config = config
+        self.q = queue.Queue()
+        self.lock = threading.Lock()
+        self.status = {"connected": False, "error": "not connected yet"}
+        self.offsets = collections.deque()
+        self.offset = None
+        self.log = None          # {"path", "fh", "writer", "rows", "auto", "end_at"}
+        self.last_board_ms = None
+        self.hb = 0
+        self.stop_flag = False
+
+    # ---- called from the HTTP threads
+    def snapshot(self):
+        with self.lock:
+            s = dict(self.status)
+            lg = self.log
+            s["log"] = None if lg is None else {"file": os.path.basename(lg["path"]), "rows": lg["rows"],
+                                                "auto": lg["auto"]}
+            return s
+
+    def request(self, kind, **kw):
+        """Queue an action for the link thread and wait for its answer (at most 3 s)."""
+        done = queue.Queue()
+        self.q.put((kind, kw, done))
+        try:
+            return done.get(timeout=3.0)
+        except queue.Empty:
+            return {"ok": False, "error": "the PLC link did not answer"}
+
+    # ---- the thread
+    def run(self):
+        m = None
+        host = None
+        next_hb = 0.0
+        while not self.stop_flag:
+            cfg = self.config.get()
+            if m is None or host != (cfg["plc_host"], int(cfg["plc_port"])):
+                if m:
+                    m.close()
+                host = (cfg["plc_host"], int(cfg["plc_port"]))
+                m = ModbusTCP(host[0], host[1], timeout=1.0)
+                self.offsets.clear()
+                self.offset = None
+            t_loop = time.time()
+            try:
+                if not m.connected:
+                    m.connect()
+                # actions first, so a Stop goes out at once
+                while True:
+                    try:
+                        kind, kw, done = self.q.get_nowait()
+                    except queue.Empty:
+                        break
+                    done.put(self._action(m, kind, kw))
+                if t_loop >= next_hb:
+                    self.hb = (self.hb + 1) & 0x7FFF
+                    m.write_reg(C.IN["UI_HEARTBEAT"], self.hb)
+                    next_hb = t_loop + HEARTBEAT_S
+                t0 = time.time()
+                regs = m.read_holding(C.OUT_BASE, C.OUT_END - C.OUT_BASE + 1)
+                t1 = time.time()
+                st = decode(regs)
+                self._sample(st, t1)
+                st.update(connected=True, error="", host="%s:%d" % host,
+                          rtt_ms=round((t1 - t0) * 1000, 1))
+                with self.lock:
+                    self.status = st
+            except (OSError, ConnectionError, ModbusError) as e:
+                m.close()
+                self._fail_actions(str(e))
+                with self.lock:
+                    self.status = {"connected": False, "error": "%s:%d: %s" % (host[0], host[1], e),
+                                   "host": "%s:%d" % host}
+                time.sleep(1.0)
+                continue
+            time.sleep(max(0.0, POLL_S - (time.time() - t_loop)))
+
+    def _fail_actions(self, why):
+        while True:
+            try:
+                _, _, done = self.q.get_nowait()
+            except queue.Empty:
+                return
+            done.put({"ok": False, "error": "no connection to the PLC: " + why})
+
+    def _action(self, m, kind, kw):
+        if kind == "cmd":
+            code = C.CMD[kw["cmd"]]
+            if kw["cmd"] in ("start", "goto"):
+                for addr, words in plan_registers(self.config.get()["plan"]):
+                    m.write_regs(addr, words)
+            if kw["cmd"] == "goto":      # after the plan: its block covers P_GOTO with 0
+                m.write_reg(C.IN["P_GOTO"], int(round(float(kw["target"]) * 100)) & 0xFFFF)
+            before = decode(m.read_holding(C.OUT_BASE, C.OUT_END - C.OUT_BASE + 1))["cmd_count"]
+            m.write_reg(C.IN["UI_CMD"], code)
+            # the PLC takes it within a scan or two: report whether it was refused
+            for _ in range(20):
+                time.sleep(0.02)
+                st = decode(m.read_holding(C.OUT_BASE, C.OUT_END - C.OUT_BASE + 1))
+                if st["cmd_count"] != before:
+                    if st["cmd_last"] < 0:
+                        return {"ok": False, "error": "refused: " + st["refused_text"]}
+                    if kw["cmd"] == "start":
+                        self._open_log(auto=True)
+                    return {"ok": True}
+            return {"ok": False, "error": "the PLC did not take the command (is the program running?)"}
+        if kind == "record":
+            if kw["on"]:
+                self._open_log(auto=False)
+            else:
+                self._close_log()
+            return {"ok": True}
+        return {"ok": False, "error": "unknown action"}
+
+    # ---- the log
+    def _open_log(self, auto):
+        with self.lock:
+            if self.log is not None:
+                self.log["auto"] = self.log["auto"] and auto
+                self.log["end_at"] = None
+                return
+        d = self.config.data_dir()
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        path = os.path.join(d, "rig-%s.csv" % stamp)
+        fh = open(path, "w", newline="", encoding="utf-8")
+        wr = csv.writer(fh)
+        wr.writerow(LOG_FIELDS)
+        cfg = self.config.get()
+        with open(os.path.join(d, "rig-%s.json" % stamp), "w", encoding="utf-8") as js:
+            json.dump({"started": datetime.now().isoformat(timespec="seconds"), "plc": cfg["plc_host"],
+                       "plan": cfg["plan"], "check": cfg["check"], "auto": auto}, js, indent=2)
+        with self.lock:
+            self.log = {"path": path, "fh": fh, "writer": wr, "rows": 0, "auto": auto, "end_at": None,
+                        "flushed": time.time()}
+
+    def _close_log(self):
+        with self.lock:
+            lg, self.log = self.log, None
+        if lg:
+            lg["fh"].close()
+
+    def _sample(self, st, t_recv):
+        b = st["board_ms"]
+        # the board-to-PC offset: the fastest answer of the last 10 s
+        if self.last_board_ms is not None and b < self.last_board_ms - 1000:
+            self.offsets.clear()           # the board restarted (or its clock wrapped)
+        if b != self.last_board_ms:
+            self.offsets.append((t_recv, t_recv - b / 1000.0))
+            while self.offsets and self.offsets[0][0] < t_recv - 10.0:
+                self.offsets.popleft()
+            self.offset = min(o for _, o in self.offsets)
+        st["offset_ms"] = None if self.offset is None else round((t_recv - b / 1000.0 - self.offset) * 1000, 1)
+        new = b != self.last_board_ms
+        self.last_board_ms = b
+        with self.lock:
+            lg = self.log
+            if lg is None:
+                return
+            if lg["auto"]:
+                if st["seq"] == 1:
+                    lg["end_at"] = None
+                elif lg["end_at"] is None:
+                    lg["end_at"] = t_recv + 5.0
+            if new and self.offset is not None:
+                lg["writer"].writerow([
+                    "%.4f" % (b / 1000.0 + self.offset), b, st["seq"], st["phase"], st["act"], st["run"],
+                    st["step"], st["cycle"], "%.6f" % st["target"], "%.6f" % st["pos"],
+                    "%.6f" % st["cmdpos"], "%.4f" % st["vel"]])
+                lg["rows"] += 1
+                if t_recv - lg["flushed"] > 2.0:
+                    lg["fh"].flush()
+                    lg["flushed"] = t_recv
+            close = lg["auto"] and lg["end_at"] is not None and t_recv >= lg["end_at"]
+        if close:
+            self._close_log()

@@ -1,0 +1,304 @@
+// SST810 Rig UI: status 4x a second, commands, the plan, the comparison.
+'use strict';
+const $ = (id) => document.getElementById(id);
+let cfg = null;
+let last = null;
+
+async function api(path, body, raw) {
+  const opt = body === undefined ? {} : {
+    method: 'POST',
+    headers: {'Content-Type': raw ? 'text/csv' : 'application/json'},
+    body: raw ? body : JSON.stringify(body),
+  };
+  const r = await fetch(path, opt);
+  const j = await r.json().catch(() => ({error: 'HTTP ' + r.status}));
+  if (!r.ok && !j.error) j.error = 'HTTP ' + r.status;
+  return j;
+}
+
+function msg(el, text, err) {
+  el.textContent = text || '';
+  el.classList.toggle('err', !!err);
+}
+
+function fmt(v, n) { return (v === null || v === undefined || Number.isNaN(v)) ? '-' : Number(v).toFixed(n); }
+
+function hms(s) {
+  s = Math.max(0, Math.round(s));
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60;
+  return (h ? h + ' h ' : '') + (h || m ? m + ' min ' : '') + x + ' s';
+}
+
+// ------------------------------------------------------------------ status
+async function poll() {
+  let j;
+  try { j = await api('/api/status'); } catch (e) { j = null; }
+  if (!j || !j.rig) {
+    $('conn').textContent = 'UI server gone'; $('conn').className = 'badge bad';
+    return;
+  }
+  $('ver').textContent = 'v' + j.version;
+  const s = j.rig;
+  last = s;
+  $('planTime').textContent = hms(j.plan_s);
+  if (!s.connected) {
+    $('conn').textContent = 'no PLC: ' + (s.error || ''); $('conn').className = 'badge bad';
+    for (const k of ['on', 'link', 'drives', 'ready', 'enabled', 'homed', 'moving']) $('l_' + k).classList.remove('on');
+    $('machine').textContent = '-';
+    return;
+  }
+  $('conn').textContent = 'PLC ' + s.host + ' (' + s.rtt_ms + ' ms)'; $('conn').className = 'badge ok';
+  for (const k of ['on', 'link', 'drives', 'ready', 'enabled', 'homed', 'moving']) $('l_' + k).classList.toggle('on', !!s[k]);
+  $('machine').textContent = s.machine_text;
+  $('pos').textContent = fmt(s.pos, 3);
+  $('vel').textContent = fmt(s.vel, 2);
+  $('target').textContent = fmt(s.target, 3);
+  let st = s.seq_text;
+  if (s.seq >= 3 && s.err_text) st += ': ' + s.err_text;
+  $('seq').textContent = st;
+  let now = '-';
+  if (s.seq === 1) {
+    now = s.phase_text + ', ' + s.act_text;
+    if (s.phase === 1) now += ' at angle ' + (s.step + 1);
+    if (s.phase === 2) now += ', set ' + (s.step + 1) + (s.cycle ? ', cycle ' + s.cycle : '');
+    if (s.act === 2 && s.left_s > 0) now += ', ' + s.left_s.toFixed(0) + ' s left';
+  }
+  $('now').textContent = now;
+  $('prog').max = Math.max(1, s.nruns);
+  $('prog').value = s.seq === 2 ? s.nruns : Math.max(0, s.run - (s.act === 2 || s.act === 3 ? 1 : 0));
+  $('progTxt').textContent = s.nruns ? (s.run + ' / ' + s.nruns) : '';
+  const running = s.seq === 1;
+  $('startBtn').disabled = running;
+  $('savePlan').disabled = running;
+  $('gotoBtn').disabled = running;
+  if (s.log) {
+    $('logInfo').textContent = 'recording ' + s.log.file + ', ' + s.log.rows + ' rows' + (s.log.auto ? ' (stops 5 s after the test)' : '');
+    $('recBtn').textContent = 'Stop recording'; $('recBtn').classList.add('rec');
+  } else {
+    $('logInfo').textContent = 'not recording';
+    $('recBtn').textContent = 'Record'; $('recBtn').classList.remove('rec');
+  }
+}
+
+async function command(cmd, extra) {
+  msg($('cmdMsg'), '...');
+  const j = await api('/api/cmd', Object.assign({cmd}, extra || {}));
+  msg($('cmdMsg'), j.ok ? '' : j.error, !j.ok);
+  if (j.ok && cmd === 'start') refreshLogs();
+  return j;
+}
+
+// ------------------------------------------------------------------ config
+function fillConfig(c) {
+  cfg = c;
+  $('host').value = c.plc_host; $('port').value = c.plc_port;
+  const p = c.plan;
+  $('angles').value = p.angles.join(', ');
+  $('hold_s').value = p.hold_s; $('move_v').value = p.move_v; $('move_a').value = p.move_a;
+  $('limit').value = p.limit; $('final_s').value = p.final_s;
+  $('do_holds').checked = p.do_holds; $('do_swings').checked = p.do_swings; $('do_return').checked = p.do_return;
+  const tb = $('swings').tBodies[0];
+  tb.innerHTML = '';
+  p.swings.forEach((s, i) => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td><input type="checkbox" ${s.on ? 'checked' : ''}> ${i + 1}</td>` +
+      ['a', 'v', 'acc', 'n'].map((k) => `<td><input data-k="${k}" value="${s[k]}"></td>`).join('');
+    tb.appendChild(tr);
+  });
+  for (const k of Object.keys(c.check)) if ($('c_' + k)) $('c_' + k).value = c.check[k];
+}
+
+function readPlan() {
+  const num = (id) => { const v = Number($(id).value); if (!Number.isFinite(v)) throw new Error(id + ': not a number'); return v; };
+  const angles = $('angles').value.split(/[,;\s]+/).filter((x) => x !== '').map(Number);
+  if (angles.some((x) => !Number.isFinite(x))) throw new Error('hold angles: numbers separated by commas');
+  const swings = [...$('swings').tBodies[0].rows].map((tr) => {
+    const o = {on: tr.querySelector('input[type=checkbox]').checked};
+    tr.querySelectorAll('input[data-k]').forEach((inp) => { o[inp.dataset.k] = Number(inp.value); });
+    return o;
+  });
+  return {
+    angles, swings, hold_s: num('hold_s'), move_v: num('move_v'), move_a: num('move_a'), limit: num('limit'),
+    final_s: num('final_s'), do_holds: $('do_holds').checked, do_swings: $('do_swings').checked,
+    do_return: $('do_return').checked, axis_id: cfg ? cfg.plan.axis_id : 0,
+  };
+}
+
+async function savePlan() {
+  let plan;
+  try { plan = readPlan(); } catch (e) { msg($('planMsg'), e.message, true); return false; }
+  const j = await api('/api/config', {plan});
+  if (j.error) { msg($('planMsg'), j.error, true); return false; }
+  fillConfig(j);
+  msg($('planMsg'), 'saved');
+  setTimeout(() => msg($('planMsg'), ''), 2000);
+  return true;
+}
+
+// ------------------------------------------------------------------ comparison
+async function refreshLogs() {
+  const j = await api('/api/logs');
+  const sel = $('rigLog');
+  const cur = sel.value;
+  sel.innerHTML = '';
+  for (const l of j.logs || []) {
+    const o = document.createElement('option');
+    o.value = l.name; o.textContent = l.name + '  (' + l.kb + ' kB' + (l.report ? ', compared' : '') + ')';
+    sel.appendChild(o);
+  }
+  if (cur) sel.value = cur;
+  sel.title = j.dir || '';
+}
+
+async function analyse() {
+  const f = $('sensorFile').files[0];
+  if (!$('rigLog').value) { msg($('cmpMsg'), 'no rig log yet', true); return; }
+  if (!f) { msg($('cmpMsg'), 'choose the SST810 Monitor CSV of the same time', true); return; }
+  msg($('cmpMsg'), 'comparing ' + f.name + ' ...');
+  $('analyseBtn').disabled = true;
+  try {
+    const j = await api('/api/analyse?rig=' + encodeURIComponent($('rigLog').value) + '&sensor=' + encodeURIComponent(f.name), f, true);
+    if (j.error) { msg($('cmpMsg'), j.error, true); return; }
+    msg($('cmpMsg'), '');
+    showReport(j);
+    refreshLogs();
+  } finally {
+    $('analyseBtn').disabled = false;
+  }
+}
+
+function cell(tr, v, cls) {
+  const td = document.createElement('td');
+  td.textContent = v;
+  if (cls) td.className = cls;
+  tr.appendChild(td);
+}
+
+function showReport(r) {
+  $('result').hidden = false;
+  $('verdict').textContent = r.verdict;
+  $('verdict').className = r.ok ? 'pass' : 'fail';
+  const cb = $('checks').tBodies[0]; cb.innerHTML = '';
+  for (const c of r.checks) {
+    const tr = document.createElement('tr');
+    tr.title = c.why || '';
+    cell(tr, c.name); cell(tr, c.result ? 'PASS' : 'FAIL', c.result ? 'pass' : 'fail'); cell(tr, c.value); cell(tr, c.limit);
+    cb.appendChild(tr);
+  }
+  const hb = $('holds').tBodies[0]; hb.innerHTML = '';
+  for (const h of r.holds) {
+    const tr = document.createElement('tr');
+    cell(tr, h.run); cell(tr, fmt(h.target, 2)); cell(tr, fmt(h.axis, 3)); cell(tr, fmt(h.sensor, 3));
+    cell(tr, fmt(h.err, 3)); cell(tr, fmt(h.noise, 4)); cell(tr, fmt(h.drift, 4)); cell(tr, fmt(h.g, 3));
+    cell(tr, fmt(h.gyro_rest, 3)); cell(tr, h.pass ? 'PASS' : 'FAIL', h.pass ? 'pass' : 'fail');
+    hb.appendChild(tr);
+  }
+  const sb = $('swingRes').tBodies[0]; sb.innerHTML = '';
+  for (const s of r.swings) {
+    const tr = document.createElement('tr');
+    cell(tr, s.run); cell(tr, fmt(s.amp, 1)); cell(tr, fmt(s.vmax, 1)); cell(tr, fmt(s.p99, 3)); cell(tr, fmt(s.max, 3));
+    cell(tr, fmt(s.rate_p99, 2)); cell(tr, fmt(s.acc_tilt_p99, 3)); cell(tr, s.pass ? 'PASS' : 'FAIL', s.pass ? 'pass' : 'fail');
+    sb.appendChild(tr);
+  }
+  $('notes').innerHTML = '';
+  for (const n of r.notes) { const li = document.createElement('li'); li.textContent = n; $('notes').appendChild(li); }
+  $('info').textContent = Object.entries(r.info).map(([k, v]) => k.padEnd(24) + ' ' + v).join('\n');
+  $('saved').textContent = r.saved || '';
+  if (r.plot) {
+    chart($('plotAngle'), r.plot.t, [
+      {y: r.plot.axis, color: '#1d2733', label: 'axis (deg)'},
+      {y: r.plot.sensor, color: '#2a7dd1', label: 'sensor (deg)'},
+    ], {y: r.plot.err, color: '#c0392b', label: 'error (deg, right scale)'});
+    chart($('plotRate'), r.plot.t, [
+      {y: r.plot.vel, color: '#1d2733', label: 'axis speed (deg/s)'},
+      {y: r.plot.gyro, color: '#2a7dd1', label: 'gyro (deg/s)'},
+    ]);
+  }
+}
+
+// a small line chart: lines on the left scale, an optional one on the right scale
+function chart(cv, xs, lines, right) {
+  const g = cv.getContext('2d');
+  const W = cv.width, H = cv.height, L = 50, R = right ? 55 : 10, T = 22, B = 22;
+  g.clearRect(0, 0, W, H);
+  g.font = '11px Segoe UI, sans-serif';
+  const range = (arrs) => {
+    let lo = Infinity, hi = -Infinity;
+    for (const a of arrs) for (const v of a) if (v !== null) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+    if (!Number.isFinite(lo)) { lo = -1; hi = 1; }
+    if (hi - lo < 1e-6) { lo -= 0.5; hi += 0.5; }
+    const p = (hi - lo) * 0.05;
+    return [lo - p, hi + p];
+  };
+  const x0 = xs[0], x1 = xs[xs.length - 1] || 1;
+  const X = (x) => L + (x - x0) / (x1 - x0 || 1) * (W - L - R);
+  const [lo, hi] = range(lines.map((l) => l.y));
+  const Y = (v) => T + (hi - v) / (hi - lo) * (H - T - B);
+  g.strokeStyle = '#e1e6ea'; g.fillStyle = '#607080';
+  for (let i = 0; i <= 4; i++) {
+    const v = lo + (hi - lo) * i / 4, y = Y(v);
+    g.beginPath(); g.moveTo(L, y); g.lineTo(W - R, y); g.stroke();
+    g.fillText(v.toFixed(2), 4, y + 4);
+  }
+  g.fillText('time (s)', W / 2, H - 6);
+  const draw = (arr, color, Yf) => {
+    g.strokeStyle = color; g.lineWidth = 1.2; g.beginPath();
+    let pen = false;
+    arr.forEach((v, i) => {
+      if (v === null) { pen = false; return; }
+      if (pen) g.lineTo(X(xs[i]), Yf(v)); else g.moveTo(X(xs[i]), Yf(v));
+      pen = true;
+    });
+    g.stroke();
+  };
+  for (const l of lines) draw(l.y, l.color, Y);
+  let lx = L;
+  const legend = (l) => { g.fillStyle = l.color; g.fillRect(lx, 6, 12, 3); g.fillStyle = '#1d2733'; g.fillText(l.label, lx + 16, 12); lx += g.measureText(l.label).width + 32; };
+  lines.forEach(legend);
+  if (right) {
+    const [rl, rh] = range([right.y]);
+    const Y2 = (v) => T + (rh - v) / (rh - rl) * (H - T - B);
+    draw(right.y, right.color, Y2);
+    g.fillStyle = right.color;
+    for (let i = 0; i <= 4; i++) { const v = rl + (rh - rl) * i / 4; g.fillText(v.toFixed(3), W - R + 4, Y2(v) + 4); }
+    legend(right);
+  }
+}
+
+// ------------------------------------------------------------------ wiring
+document.querySelectorAll('button[data-cmd]').forEach((b) => b.addEventListener('click', () => command(b.dataset.cmd)));
+$('gotoBtn').addEventListener('click', async () => {
+  if (!(await savePlan())) return;
+  command('goto', {target: Number($('gotoTgt').value)});
+});
+$('startBtn').addEventListener('click', async () => {
+  if (!(await savePlan())) return;
+  if (!confirm('Start the test?\n\nThe SST810 Monitor must be logging (Start CSV log) on this PC.\nThe test takes about ' + $('planTime').textContent + '.')) return;
+  command('start');
+});
+$('recBtn').addEventListener('click', async () => {
+  const on = !(last && last.log);
+  const j = await api('/api/record', {on});
+  msg($('cmdMsg'), j.ok ? '' : j.error, !j.ok);
+  refreshLogs();
+});
+$('savePlan').addEventListener('click', savePlan);
+$('saveHost').addEventListener('click', async () => {
+  const j = await api('/api/config', {plc_host: $('host').value.trim(), plc_port: Number($('port').value)});
+  if (!j.error) fillConfig(j);
+});
+$('saveCheck').addEventListener('click', async () => {
+  const check = {};
+  for (const k of Object.keys(cfg.check)) check[k] = Number($('c_' + k).value);
+  const j = await api('/api/config', {check});
+  if (!j.error) fillConfig(j);
+});
+$('refreshLogs').addEventListener('click', refreshLogs);
+$('analyseBtn').addEventListener('click', analyse);
+
+(async () => {
+  fillConfig(await api('/api/config'));
+  refreshLogs();
+  poll();
+  setInterval(poll, 250);
+})();

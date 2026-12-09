@@ -1,0 +1,1166 @@
+{
+  "meta": {
+    "name": "SST810_Rig",
+    "type": "plc-project"
+  },
+  "data": {
+    "dataTypes": [],
+    "pous": [],
+    "configuration": {
+      "resource": {
+        "tasks": [
+          {
+            "name": "task_main",
+            "triggering": "Cyclic",
+            "interval": "T#10ms",
+            "priority": 1
+          }
+        ],
+        "instances": [
+          {
+            "name": "instance0",
+            "task": "task_main",
+            "program": "MAIN"
+          }
+        ],
+        "globalVariables": [
+          {
+            "name": "UI_HEARTBEAT",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW100",
+            "initialValue": null,
+            "documentation": "changed by the UI every 0.5 s; unchanged 3 s while a test runs = the test stops (:502 register 100)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "UI_CMD",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW101",
+            "initialValue": null,
+            "documentation": "command (CMD_* in SEQ), cleared by the PLC once taken (:502 register 101)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_HOLD_S",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW102",
+            "initialValue": "30",
+            "documentation": "hold time at each angle and after each swing set, s (:502 register 102)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_MOVE_V",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW103",
+            "initialValue": "100",
+            "documentation": "speed of the moves between holds, 0.1 deg/s (:502 register 103)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_MOVE_A",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW104",
+            "initialValue": "50",
+            "documentation": "acceleration of the moves between holds, deg/s2 (:502 register 104)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_LIMIT",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW105",
+            "initialValue": "3500",
+            "documentation": "no target beyond +-this, 0.01 deg (:502 register 105)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_NANG",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW106",
+            "initialValue": null,
+            "documentation": "number of hold angles used (0..16) (:502 register 106)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_NSW",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW107",
+            "initialValue": null,
+            "documentation": "number of swing sets used (0..4) (:502 register 107)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_PHASES",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW108",
+            "initialValue": "7",
+            "documentation": "bit 0 holds, bit 1 swings, bit 2 the return hold at 0 (:502 register 108)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_GOTO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW109",
+            "initialValue": null,
+            "documentation": "target of the Go to command, 0.01 deg (:502 register 109)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_FINAL_S",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW110",
+            "initialValue": "60",
+            "documentation": "the return hold at 0 at the end, s (:502 register 110)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_AXIS_ID",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW111",
+            "initialValue": null,
+            "documentation": "axis_id of the rig axis in the RoboStudio project (0) (:502 register 111)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_ANG_00",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW112",
+            "initialValue": null,
+            "documentation": "hold angle 0, 0.01 deg (:502 register 112)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_ANG_01",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW113",
+            "initialValue": null,
+            "documentation": "hold angle 1, 0.01 deg (:502 register 113)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_ANG_02",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW114",
+            "initialValue": null,
+            "documentation": "hold angle 2, 0.01 deg (:502 register 114)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_ANG_03",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW115",
+            "initialValue": null,
+            "documentation": "hold angle 3, 0.01 deg (:502 register 115)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_ANG_04",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW116",
+            "initialValue": null,
+            "documentation": "hold angle 4, 0.01 deg (:502 register 116)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_ANG_05",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW117",
+            "initialValue": null,
+            "documentation": "hold angle 5, 0.01 deg (:502 register 117)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_ANG_06",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW118",
+            "initialValue": null,
+            "documentation": "hold angle 6, 0.01 deg (:502 register 118)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_ANG_07",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW119",
+            "initialValue": null,
+            "documentation": "hold angle 7, 0.01 deg (:502 register 119)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_ANG_08",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW120",
+            "initialValue": null,
+            "documentation": "hold angle 8, 0.01 deg (:502 register 120)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_ANG_09",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW121",
+            "initialValue": null,
+            "documentation": "hold angle 9, 0.01 deg (:502 register 121)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_ANG_10",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW122",
+            "initialValue": null,
+            "documentation": "hold angle 10, 0.01 deg (:502 register 122)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_ANG_11",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW123",
+            "initialValue": null,
+            "documentation": "hold angle 11, 0.01 deg (:502 register 123)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_ANG_12",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW124",
+            "initialValue": null,
+            "documentation": "hold angle 12, 0.01 deg (:502 register 124)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_ANG_13",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW125",
+            "initialValue": null,
+            "documentation": "hold angle 13, 0.01 deg (:502 register 125)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_ANG_14",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW126",
+            "initialValue": null,
+            "documentation": "hold angle 14, 0.01 deg (:502 register 126)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_ANG_15",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW127",
+            "initialValue": null,
+            "documentation": "hold angle 15, 0.01 deg (:502 register 127)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_SW0_A",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW128",
+            "initialValue": null,
+            "documentation": "swing set 0: amplitude (+-A around 0), 0.01 deg (:502 register 128)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_SW0_V",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW129",
+            "initialValue": null,
+            "documentation": "swing set 0: speed, 0.1 deg/s (:502 register 129)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_SW0_ACC",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW130",
+            "initialValue": null,
+            "documentation": "swing set 0: acceleration, deg/s2 (:502 register 130)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_SW0_N",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW131",
+            "initialValue": null,
+            "documentation": "swing set 0: full cycles (:502 register 131)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_SW1_A",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW132",
+            "initialValue": null,
+            "documentation": "swing set 1: amplitude (+-A around 0), 0.01 deg (:502 register 132)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_SW1_V",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW133",
+            "initialValue": null,
+            "documentation": "swing set 1: speed, 0.1 deg/s (:502 register 133)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_SW1_ACC",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW134",
+            "initialValue": null,
+            "documentation": "swing set 1: acceleration, deg/s2 (:502 register 134)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_SW1_N",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW135",
+            "initialValue": null,
+            "documentation": "swing set 1: full cycles (:502 register 135)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_SW2_A",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW136",
+            "initialValue": null,
+            "documentation": "swing set 2: amplitude (+-A around 0), 0.01 deg (:502 register 136)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_SW2_V",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW137",
+            "initialValue": null,
+            "documentation": "swing set 2: speed, 0.1 deg/s (:502 register 137)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_SW2_ACC",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW138",
+            "initialValue": null,
+            "documentation": "swing set 2: acceleration, deg/s2 (:502 register 138)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_SW2_N",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW139",
+            "initialValue": null,
+            "documentation": "swing set 2: full cycles (:502 register 139)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_SW3_A",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW140",
+            "initialValue": null,
+            "documentation": "swing set 3: amplitude (+-A around 0), 0.01 deg (:502 register 140)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_SW3_V",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW141",
+            "initialValue": null,
+            "documentation": "swing set 3: speed, 0.1 deg/s (:502 register 141)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_SW3_ACC",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW142",
+            "initialValue": null,
+            "documentation": "swing set 3: acceleration, deg/s2 (:502 register 142)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "P_SW3_N",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW143",
+            "initialValue": null,
+            "documentation": "swing set 3: full cycles (:502 register 143)",
+            "debug": false,
+            "group": "GVL_UI_IN"
+          },
+          {
+            "name": "S_SCAN",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW200",
+            "initialValue": null,
+            "documentation": "scan counter (the PLC is alive) (:502 register 200)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_MACHINE",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW201",
+            "initialValue": null,
+            "documentation": "0 off, 1 robocnc initialising, 2 drives connecting, 3 ready; 11 INIT failed, 12 INIT timed out, 13 drives timed out, 14 robocnc or the drives dropped, 15 no axis with the rig's axis_id (:502 register 201)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_FLAGS",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW202",
+            "initialValue": null,
+            "documentation": "bit 0 robocnc link, 1 enabled, 2 referenced, 3 moving, 4 drives on, 5 machine ready, 6 machine switched on (:502 register 202)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_SEQ",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW203",
+            "initialValue": null,
+            "documentation": "test: 0 idle, 1 running, 2 done, 3 stopped, 4 error (:502 register 203)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_ERR",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW204",
+            "initialValue": null,
+            "documentation": "why the test stopped or a command was refused (ERR_* in SEQ) (:502 register 204)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_PHASE",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW205",
+            "initialValue": null,
+            "documentation": "0 none, 1 holds, 2 swings, 3 return hold (:502 register 205)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_ACT",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW206",
+            "initialValue": null,
+            "documentation": "0 none, 1 moving to the next point, 2 holding, 3 swinging (:502 register 206)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_STEP",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW207",
+            "initialValue": null,
+            "documentation": "hold angle index or swing set index (:502 register 207)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_CYCLE",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW208",
+            "initialValue": null,
+            "documentation": "swing cycle being run (1..N) (:502 register 208)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_RUN",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW209",
+            "initialValue": null,
+            "documentation": "segment number, +1 at every hold or swing set (0 = none yet) (:502 register 209)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_LEFT",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW210",
+            "initialValue": null,
+            "documentation": "time left in this hold, 0.1 s (:502 register 210)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_CMD_LAST",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW211",
+            "initialValue": null,
+            "documentation": "the last command taken (negative: refused, S_REFUSED says why) (:502 register 211)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_NC_STATUS",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW212",
+            "initialValue": null,
+            "documentation": "robocnc MACHINE_STATUS (:502 register 212)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_ADDR",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW213",
+            "initialValue": null,
+            "documentation": "robocnc address of the rig axis (-1 none) (:502 register 213)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_POS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW214",
+            "initialValue": null,
+            "documentation": "axis position (drive feedback), micro-deg, DINT low word (:502 register 214)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_POS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW215",
+            "initialValue": null,
+            "documentation": "axis position, DINT high word (:502 register 215)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_CMDPOS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW216",
+            "initialValue": null,
+            "documentation": "commanded position, micro-deg, DINT low word (:502 register 216)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_CMDPOS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW217",
+            "initialValue": null,
+            "documentation": "commanded position, DINT high word (:502 register 217)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_VEL_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW218",
+            "initialValue": null,
+            "documentation": "axis speed (drive feedback), milli-deg/s, DINT low word (:502 register 218)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_VEL_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW219",
+            "initialValue": null,
+            "documentation": "axis speed, DINT high word (:502 register 219)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_TGT_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW220",
+            "initialValue": null,
+            "documentation": "target of the running move, micro-deg, DINT low word (:502 register 220)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_TGT_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW221",
+            "initialValue": null,
+            "documentation": "target, DINT high word (:502 register 221)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_TMS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW222",
+            "initialValue": null,
+            "documentation": "board time of the position sample, ms (monotonic), DINT low word (:502 register 222)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_TMS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW223",
+            "initialValue": null,
+            "documentation": "board time, DINT high word (:502 register 223)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_NRUNS",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW224",
+            "initialValue": null,
+            "documentation": "segments in the test plan (progress) (:502 register 224)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_REFUSED",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW225",
+            "initialValue": null,
+            "documentation": "why the last refused command was refused (ERR_*) (:502 register 225)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_CMD_COUNT",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW226",
+            "initialValue": null,
+            "documentation": "+1 at every command taken or refused (the UI sees its command was handled) (:502 register 226)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "NOW_MS",
+            "type": {
+              "definition": "base-type",
+              "value": "DINT"
+            },
+            "location": "",
+            "initialValue": null,
+            "documentation": "the board's monotonic clock, ms (MS_CLOCK, first in the scan)",
+            "debug": false,
+            "group": "GVL_MACHINE"
+          },
+          {
+            "name": "NC_LINK_OK",
+            "type": {
+              "definition": "base-type",
+              "value": "BOOL"
+            },
+            "location": "",
+            "initialValue": null,
+            "documentation": "robocnc answered this scan (NC_IN)",
+            "debug": false,
+            "group": "GVL_MACHINE"
+          },
+          {
+            "name": "NC_STATUS",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "",
+            "initialValue": null,
+            "documentation": "robocnc MACHINE_STATUS",
+            "debug": false,
+            "group": "GVL_MACHINE"
+          },
+          {
+            "name": "NC_INIT_STATUS",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "",
+            "initialValue": null,
+            "documentation": "robocnc INIT_STATUS: 2 done, 3 failed",
+            "debug": false,
+            "group": "GVL_MACHINE"
+          },
+          {
+            "name": "NC_DRIVES_ON",
+            "type": {
+              "definition": "base-type",
+              "value": "BOOL"
+            },
+            "location": "",
+            "initialValue": null,
+            "documentation": "robocnc: the drives are connected",
+            "debug": false,
+            "group": "GVL_MACHINE"
+          },
+          {
+            "name": "NC_TOOL_NO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "",
+            "initialValue": null,
+            "documentation": "robocnc: the active tool (deselected at bring-up)",
+            "debug": false,
+            "group": "GVL_MACHINE"
+          },
+          {
+            "name": "NC_ADDR",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "",
+            "initialValue": null,
+            "documentation": "robocnc address of the rig axis (the one with axis_id P_AXIS_ID), -1 none",
+            "debug": false,
+            "group": "GVL_MACHINE"
+          },
+          {
+            "name": "NC_ORDER_OK",
+            "type": {
+              "definition": "base-type",
+              "value": "BOOL"
+            },
+            "location": "",
+            "initialValue": null,
+            "documentation": "exactly one robocnc axis carries the rig's axis_id",
+            "debug": false,
+            "group": "GVL_MACHINE"
+          },
+          {
+            "name": "AX_POS",
+            "type": {
+              "definition": "base-type",
+              "value": "REAL"
+            },
+            "location": "",
+            "initialValue": null,
+            "documentation": "axis position, drive feedback, deg",
+            "debug": false,
+            "group": "GVL_MACHINE"
+          },
+          {
+            "name": "AX_CMDPOS",
+            "type": {
+              "definition": "base-type",
+              "value": "REAL"
+            },
+            "location": "",
+            "initialValue": null,
+            "documentation": "axis commanded position, deg",
+            "debug": false,
+            "group": "GVL_MACHINE"
+          },
+          {
+            "name": "AX_VEL",
+            "type": {
+              "definition": "base-type",
+              "value": "REAL"
+            },
+            "location": "",
+            "initialValue": null,
+            "documentation": "axis speed, drive feedback, deg/s",
+            "debug": false,
+            "group": "GVL_MACHINE"
+          },
+          {
+            "name": "AX_TMS",
+            "type": {
+              "definition": "base-type",
+              "value": "DINT"
+            },
+            "location": "",
+            "initialValue": null,
+            "documentation": "board time of the position sample, ms",
+            "debug": false,
+            "group": "GVL_MACHINE"
+          },
+          {
+            "name": "AX_TGT",
+            "type": {
+              "definition": "base-type",
+              "value": "REAL"
+            },
+            "location": "",
+            "initialValue": null,
+            "documentation": "target of the last move sent, deg",
+            "debug": false,
+            "group": "GVL_MACHINE"
+          },
+          {
+            "name": "AX_ENABLED",
+            "type": {
+              "definition": "base-type",
+              "value": "BOOL"
+            },
+            "location": "",
+            "initialValue": null,
+            "documentation": "the axis is enabled",
+            "debug": false,
+            "group": "GVL_MACHINE"
+          },
+          {
+            "name": "AX_HOMED",
+            "type": {
+              "definition": "base-type",
+              "value": "BOOL"
+            },
+            "location": "",
+            "initialValue": null,
+            "documentation": "the axis is referenced",
+            "debug": false,
+            "group": "GVL_MACHINE"
+          },
+          {
+            "name": "AX_DONE",
+            "type": {
+              "definition": "base-type",
+              "value": "BOOL"
+            },
+            "location": "",
+            "initialValue": null,
+            "documentation": "robocnc reports the axis' motion done",
+            "debug": false,
+            "group": "GVL_MACHINE"
+          },
+          {
+            "name": "MACHINE_ON",
+            "type": {
+              "definition": "base-type",
+              "value": "BOOL"
+            },
+            "location": "",
+            "initialValue": null,
+            "documentation": "the UI switched the rig on (commands 1 / 2)",
+            "debug": false,
+            "group": "GVL_MACHINE"
+          },
+          {
+            "name": "MACHINE_STATE",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "",
+            "initialValue": null,
+            "documentation": "bring-up state (MACHINE)",
+            "debug": false,
+            "group": "GVL_MACHINE"
+          },
+          {
+            "name": "MACHINE_READY",
+            "type": {
+              "definition": "base-type",
+              "value": "BOOL"
+            },
+            "location": "",
+            "initialValue": null,
+            "documentation": "robocnc READY, drives on, the axis found",
+            "debug": false,
+            "group": "GVL_MACHINE"
+          },
+          {
+            "name": "NC_CMD",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "",
+            "initialValue": null,
+            "documentation": "this scan's command to the axis (NC_OUT sends it, then 0)",
+            "debug": false,
+            "group": "GVL_MACHINE"
+          },
+          {
+            "name": "NC_TGT",
+            "type": {
+              "definition": "base-type",
+              "value": "REAL"
+            },
+            "location": "",
+            "initialValue": null,
+            "documentation": "target of a move command, deg",
+            "debug": false,
+            "group": "GVL_MACHINE"
+          },
+          {
+            "name": "NC_VEL",
+            "type": {
+              "definition": "base-type",
+              "value": "REAL"
+            },
+            "location": "",
+            "initialValue": null,
+            "documentation": "speed of a move command, deg/s",
+            "debug": false,
+            "group": "GVL_MACHINE"
+          },
+          {
+            "name": "NC_ACC",
+            "type": {
+              "definition": "base-type",
+              "value": "REAL"
+            },
+            "location": "",
+            "initialValue": null,
+            "documentation": "acceleration of a move command, deg/s2",
+            "debug": false,
+            "group": "GVL_MACHINE"
+          }
+        ]
+      }
+    },
+    "libraries": [
+      {
+        "name": "robocnc_link",
+        "version": "0.4.0"
+      }
+    ],
+    "forceLists": []
+  }
+}

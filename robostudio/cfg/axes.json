@@ -1,0 +1,25 @@
+{
+  "schema": 2,
+  "axes": [
+    {
+      "axis_id": 0,
+      "name": "ROLL",
+      "type": "akd",
+      "source": "real",
+      "bus_pos": 0,
+      "unit": "deg",
+      "active": 1,
+      "reverse": 0,
+      "unit_ratio": 1.0,
+      "home_offset": 0.0,
+      "pos_min": -35.0,
+      "pos_max": 35.0,
+      "vel_min": -60,
+      "vel_max": 60,
+      "acc_max": 400,
+      "emergency_acc": 0,
+      "home_order": 1,
+      "oper_mode": 7
+    }
+  ]
+}

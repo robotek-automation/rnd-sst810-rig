@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "maxfeedrate": 60000.0,
+  "feedrate_unit": 2,
+  "override_default": 1.0,
+  "last_program": 1001,
+  "auto_fault_reset": 1,
+  "stagger_ms": 0,
+  "mcode_ack_timeout_s": 5
+}

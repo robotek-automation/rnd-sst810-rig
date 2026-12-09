@@ -1,0 +1,15 @@
+# the RoboPLC Suite's compile output (rebuilt at each upload)
+roboplc/build/
+# the PC's runtime address (the user's own): never committed
+roboplc/devices/configuration.json
+# RoboStudio's local state: the real values kept while SIM is on, the last sync
+robostudio/.simmode.json
+robostudio/.syncbase.json
+# the UI's settings of a developer run, the installer's staging and output
+rig_config.json
+ui/installer/payload/
+ui/installer/Output/
+ui/installer/.cache/
+# support bundles and other archives: kept outside the repository
+*.zip
+__pycache__/

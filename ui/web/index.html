@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SST810 Rig</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+  <h1>SST810 Rig</h1>
+  <span id="conn" class="badge">connecting</span>
+  <span class="grow"></span>
+  <label>PLC <input id="host" size="14"> : <input id="port" size="4"></label>
+  <button id="saveHost">Save</button>
+  <span id="ver" class="muted"></span>
+</header>
+
+<main>
+<section class="card" id="rigCard">
+  <h2>Rig</h2>
+  <div class="lamps">
+    <span class="lamp" id="l_on">switched on</span>
+    <span class="lamp" id="l_link">robocnc</span>
+    <span class="lamp" id="l_drives">drives</span>
+    <span class="lamp" id="l_ready">ready</span>
+    <span class="lamp" id="l_enabled">enabled</span>
+    <span class="lamp" id="l_homed">referenced</span>
+    <span class="lamp" id="l_moving">moving</span>
+  </div>
+  <div class="kv">
+    <div>Machine</div><div id="machine">-</div>
+    <div>Position</div><div><b id="pos" class="big">-</b> deg</div>
+    <div>Speed</div><div><span id="vel">-</span> deg/s</div>
+    <div>Target</div><div><span id="target">-</span> deg</div>
+  </div>
+  <div class="row">
+    <button data-cmd="machine_on">Switch on</button>
+    <button data-cmd="machine_off">Switch off</button>
+    <button data-cmd="enable">Enable</button>
+    <button data-cmd="disable">Disable</button>
+    <button data-cmd="reference" title="The drive's homing method set in RoboStudio; 0 deg must be the rig's level position">Reference</button>
+    <button data-cmd="clear_fault">Clear fault</button>
+  </div>
+  <div class="row">
+    <label>Go to <input id="gotoTgt" size="6" value="0"> deg</label>
+    <button id="gotoBtn">Go</button>
+    <button data-cmd="stop" class="stop">STOP</button>
+  </div>
+  <div id="cmdMsg" class="msg"></div>
+</section>
+
+<section class="card" id="planCard">
+  <h2>Test plan</h2>
+  <div class="grid2">
+    <label><input type="checkbox" id="do_holds"> Holds at these angles (deg)</label>
+    <input id="angles" class="wide">
+    <label>Hold time at each angle (s)</label><input id="hold_s" size="6">
+    <label>Moves between holds: speed (deg/s), acceleration (deg/s&sup2;)</label>
+    <span><input id="move_v" size="5"> <input id="move_a" size="5"></span>
+    <label>Limit: no target beyond &plusmn; (deg)</label><input id="limit" size="6">
+  </div>
+  <p><label><input type="checkbox" id="do_swings"> Swings: back and forth between +A and &minus;A, then a hold at 0</label></p>
+  <table class="tbl" id="swings">
+    <thead><tr><th>use</th><th>A (deg)</th><th>speed (deg/s)</th><th>acc. (deg/s&sup2;)</th><th>cycles</th></tr></thead>
+    <tbody></tbody>
+  </table>
+  <div class="grid2">
+    <label><input type="checkbox" id="do_return"> Return hold at 0 at the end (s)</label><input id="final_s" size="6">
+  </div>
+  <div class="row">
+    <button id="savePlan">Save plan</button>
+    <span id="planMsg" class="msg"></span>
+    <span class="grow"></span>
+    <span class="muted">About <b id="planTime">-</b></span>
+  </div>
+</section>
+
+<section class="card" id="testCard">
+  <h2>Test</h2>
+  <div class="row">
+    <button id="startBtn" class="go">Start test</button>
+    <button data-cmd="stop" class="stop">Stop</button>
+    <button data-cmd="reset">Reset</button>
+    <span class="grow"></span>
+    <button id="recBtn">Record</button>
+  </div>
+  <div class="kv">
+    <div>State</div><div id="seq">-</div>
+    <div>Now</div><div id="now">-</div>
+    <div>Progress</div><div><progress id="prog" max="1" value="0"></progress> <span id="progTxt"></span></div>
+    <div>Log</div><div id="logInfo">-</div>
+  </div>
+  <p class="hint">Before Start: the SST810 Monitor connected on this PC, its motion values on, and
+    <b>Start CSV log</b> pressed. Leave both running until the test is done; then compare below.</p>
+</section>
+
+<section class="card" id="cmpCard">
+  <h2>Compare with the sensor</h2>
+  <div class="grid2">
+    <label>Rig log</label><span><select id="rigLog"></select> <button id="refreshLogs">&#8635;</button></span>
+    <label>SST810 Monitor log (CSV)</label><input type="file" id="sensorFile" accept=".csv">
+  </div>
+  <details>
+    <summary>Thresholds</summary>
+    <div class="grid2">
+      <label>Hold: sensor vs axis (deg)</label><input id="c_hold_tol" size="6">
+      <label>Hold: noise, 1 sigma (deg)</label><input id="c_noise_tol" size="6">
+      <label>Hold: drift within a hold (deg)</label><input id="c_drift_tol" size="6">
+      <label>Hold: seconds not judged after arriving</label><input id="c_settle_s" size="6">
+      <label>Swing: p99 error (deg)</label><input id="c_dyn_tol" size="6">
+      <label>Angle scale tolerance (%)</label><input id="c_gain_tol" size="6">
+      <label>Gyro gain tolerance (%)</label><input id="c_rate_tol" size="6">
+    </div>
+    <button id="saveCheck">Save thresholds</button>
+  </details>
+  <div class="row"><button id="analyseBtn" class="go">Compare</button><span id="cmpMsg" class="msg"></span></div>
+  <div id="result" hidden>
+    <h3 id="verdict"></h3>
+    <table class="tbl" id="checks"><thead><tr><th>check</th><th>result</th><th>measured</th><th>limit</th></tr></thead><tbody></tbody></table>
+    <canvas id="plotAngle" width="1100" height="260"></canvas>
+    <canvas id="plotRate" width="1100" height="200"></canvas>
+    <h4>Holds</h4>
+    <table class="tbl" id="holds"><thead><tr><th>run</th><th>target</th><th>axis</th><th>sensor</th><th>error</th><th>noise</th><th>drift</th><th>|a| g</th><th>gyro at rest</th><th>result</th></tr></thead><tbody></tbody></table>
+    <h4>Swings</h4>
+    <table class="tbl" id="swingRes"><thead><tr><th>run</th><th>A</th><th>max speed</th><th>p99 error</th><th>max error</th><th>gyro p99 (deg/s)</th><th>acc. tilt p99</th><th>result</th></tr></thead><tbody></tbody></table>
+    <h4>Notes</h4>
+    <ul id="notes"></ul>
+    <pre id="info"></pre>
+    <p class="muted">Saved: <span id="saved"></span></p>
+  </div>
+</section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
