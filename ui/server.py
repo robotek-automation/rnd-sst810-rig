@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""SST810 Rig UI: the rig's screen, logger and comparison, on http://localhost:8096/.
+"""SST810 Rig UI: the rig's screen, the sensor's link, both logs and the comparison, on
+http://localhost:8096/.
 
     python server.py [--port 8096] [--config rig_config.json]
 
-One thread holds the PLC link (rigui/worker.py: status, commands, the log); the HTTP server
-answers the page. Standard library only. Listens on 127.0.0.1 only.
+Threads: the PLC link (rigui/worker.py: status, commands, the rig log), the sensor link
+(rigui/sensor.py: the port, the sensor log), the runner (rigui/runner.py: the gates, one test
+from start to result). The HTTP server answers the page. Standard library only, plus pyserial
+(vendor/) for COM ports. Listens on 127.0.0.1 only.
 """
 import argparse
 import io
@@ -19,7 +22,8 @@ from urllib.parse import parse_qs, urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from rigui import analysis, config as cfgmod, worker  # noqa: E402
+sys.path.insert(1, os.path.join(HERE, "vendor"))
+from rigui import analysis, config as cfgmod, runner, sensor, worker  # noqa: E402
 
 WEB = os.path.join(HERE, "web")
 VERSION = "dev"
@@ -30,6 +34,8 @@ for p in (os.path.join(HERE, "VERSION"), os.path.join(HERE, "..", "VERSION")):
 
 CFG = None
 LINK = None
+SENSOR = None
+RUNNER = None
 ANALYSE_LOCK = threading.Lock()
 
 
@@ -39,13 +45,18 @@ def list_logs():
     for n in sorted(os.listdir(d), reverse=True):
         if n.startswith("rig-") and n.endswith(".csv"):
             p = os.path.join(d, n)
-            rep = os.path.join(d, "report-" + n[4:-4] + ".txt")
+            stamp = n[4:-4]
+            rep = os.path.join(d, "report-%s.txt" % stamp)
+            sen = "sensor-%s.csv" % stamp
             out.append({"name": n, "kb": round(os.path.getsize(p) / 1024, 1),
+                        "sensor": sen if os.path.exists(os.path.join(d, sen)) else None,
                         "report": os.path.basename(rep) if os.path.exists(rep) else None})
     return {"dir": d, "logs": out}
 
 
 def do_analyse(rig_name, sensor_name, body):
+    """Compare a rig log with a sensor log: body = an uploaded CSV, or None = the data folder's
+    sensor_name (the test's own sensor-<stamp>.csv)."""
     d = CFG.data_dir()
     rig_name = os.path.basename(rig_name)
     rp = os.path.join(d, rig_name)
@@ -54,10 +65,18 @@ def do_analyse(rig_name, sensor_name, body):
     rig = analysis.load_rig(rp)
     if len(rig) < 2:
         raise ValueError("the rig log is empty")
-    text = body.decode("utf-8-sig", errors="replace")
-    sensor = analysis.load_sensor(io.StringIO(text), rig[0]["t"] - 5, rig[-1]["t"] + 5)
+    if body is None:
+        sensor_name = os.path.basename(sensor_name)
+        sp = os.path.join(d, sensor_name)
+        if not (sensor_name.startswith("sensor-") and os.path.exists(sp)):
+            raise ValueError("no sensor log %s" % sensor_name)
+        with open(sp, encoding="utf-8-sig", errors="replace", newline="") as fh:
+            sen = analysis.load_sensor(fh, rig[0]["t"] - 5, rig[-1]["t"] + 5)
+    else:
+        text = body.decode("utf-8-sig", errors="replace")
+        sen = analysis.load_sensor(io.StringIO(text), rig[0]["t"] - 5, rig[-1]["t"] + 5)
     check = CFG.get()["check"]
-    rep = analysis.analyse(rig, sensor, check)
+    rep = analysis.analyse(rig, sen, check)
     stamp = rig_name[4:-4]
     with open(os.path.join(d, "report-%s.txt" % stamp), "w", encoding="utf-8", newline="") as fh:
         fh.write(analysis.report_text(rep, rig_name, sensor_name))
@@ -97,8 +116,14 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if u.path == "/api/status":
                 c = CFG.get()
-                return self._send(200, {"version": VERSION, "rig": LINK.snapshot(),
+                rig, sen = LINK.snapshot(), SENSOR.snapshot()
+                return self._send(200, {"version": VERSION, "rig": rig, "sensor": sen,
+                                        "flow": RUNNER.status(rig, sen),
                                         "plan_s": round(cfgmod.plan_seconds(c["plan"]))})
+            if u.path == "/api/sensor/ports":
+                return self._send(200, {"ports": sensor.list_ports(), "last": CFG.get()["sensor"]["port"]})
+            if u.path == "/api/flow/report":
+                return self._send(200, RUNNER.get_report() or {})
             if u.path == "/api/config":
                 return self._send(200, CFG.get())
             if u.path == "/api/logs":
@@ -125,19 +150,21 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         u = urlparse(self.path)
         if u.path == "/api/app/exit" and self.headers.get("X-App-Window") == "exit":
-            # the app window was closed (AppWindow.ps1): close the log, then exit
-            LINK.request("record", on=False)
+            # the app window was closed (AppWindow.ps1): close the logs, then exit
+            LINK.close_log()
+            SENSOR.close_log()
             threading.Timer(0.3, lambda: os._exit(0)).start()
             return self._send(200, {"ok": True})
         try:
             if u.path == "/api/analyse":
                 q = parse_qs(u.query)
-                body = self._body()
+                body = self._body() or None
                 with ANALYSE_LOCK:
                     try:
-                        rep = do_analyse(q.get("rig", [""])[0], q.get("sensor", ["sensor.csv"])[0], body)
+                        rep = do_analyse(q.get("rig", [""])[0], q.get("sensor", [""])[0], body)
                     except ValueError as e:
                         return self._send(200, {"error": str(e)})
+                RUNNER.set_report(rep)
                 return self._send(200, rep)
             data = json.loads(self._body(1024 * 1024) or b"{}")
             if u.path == "/api/config":
@@ -147,11 +174,23 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, CFG.update(part))
             if u.path == "/api/cmd":
                 cmd = data.get("cmd")
-                if cmd not in worker.C.CMD:
+                if cmd not in worker.C.CMD or cmd == "start":
                     return self._send(400, {"ok": False, "error": "unknown command"})
                 return self._send(200, LINK.request("cmd", cmd=cmd, target=data.get("target", 0)))
-            if u.path == "/api/record":
-                return self._send(200, LINK.request("record", on=bool(data.get("on"))))
+            if u.path == "/api/test/start":
+                return self._send(200, RUNNER.start_test())
+            if u.path == "/api/sensor/connect":
+                port = str(data.get("port") or "").strip()
+                if not port:
+                    return self._send(400, {"ok": False, "error": "choose the sensor's port"})
+                CFG.update({"sensor": {"port": port}})
+                SENSOR.connect(port)
+                return self._send(200, {"ok": True})
+            if u.path == "/api/sensor/disconnect":
+                if RUNNER.status(LINK.snapshot(), SENSOR.snapshot())["state"] == "running":
+                    return self._send(200, {"ok": False, "error": "a test is running: stop it first"})
+                SENSOR.disconnect()
+                return self._send(200, {"ok": True})
             return self._send(404, {"error": "not found"})
         except ValueError as e:
             return self._send(400, {"ok": False, "error": str(e)})
@@ -186,7 +225,7 @@ def _check_plan(p):
 
 
 def main():
-    global CFG, LINK
+    global CFG, LINK, SENSOR, RUNNER
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8096)
     ap.add_argument("--config", default=os.path.join(HERE, "..", "rig_config.json"))
@@ -194,10 +233,20 @@ def main():
     CFG = cfgmod.Config(os.path.abspath(a.config))
     LINK = worker.RigLink(CFG)
     LINK.start()
+    SENSOR = sensor.SensorLink(CFG)
+    SENSOR.start()
+    if CFG.get()["sensor"]["port"]:
+        SENSOR.connect(CFG.get()["sensor"]["port"])   # the port of last time
+    def analyse_locked(*a):
+        with ANALYSE_LOCK:
+            return do_analyse(*a)
+    RUNNER = runner.Runner(CFG, LINK, SENSOR, analyse_locked)
+    RUNNER.start()
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
     srv.daemon_threads = True
-    print("SST810 Rig UI %s on http://localhost:%d/ (PLC %s:%s, logs in %s)" % (
-        VERSION, a.port, CFG.get()["plc_host"], CFG.get()["plc_port"], CFG.data_dir()), flush=True)
+    print("SST810 Rig UI %s on http://localhost:%d/ (PLC %s:%s, sensor %s, logs in %s)" % (
+        VERSION, a.port, CFG.get()["plc_host"], CFG.get()["plc_port"], CFG.get()["sensor"]["port"] or "-",
+        CFG.data_dir()), flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

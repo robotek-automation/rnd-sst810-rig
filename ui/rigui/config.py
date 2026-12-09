@@ -1,5 +1,5 @@
-"""The UI's settings file (rig_config.json beside the launcher): the PLC address, the test plan,
-the comparison thresholds and where the logs go. Kept across upgrades by the installer."""
+"""The UI's settings file (rig_config.json beside the launcher): the PLC address, the sensor's
+port, the test plan, the comparison thresholds and where the logs go. Kept across upgrades by the installer."""
 import copy
 import json
 import os
@@ -9,6 +9,10 @@ DEFAULTS = {
     "plc_host": "192.168.0.10",
     "plc_port": 502,
     "data_dir": "",            # "" = Documents\SST810 Rig (Windows), ~/SST810-Rig elsewhere
+    "sensor": {
+        "port": "",              # COM port of the SST810 (or tcp:<host>:<port>); the last one used
+        "baud": 115200,          # fixed: the sensor is set up for 115200, ASCII, 100 Hz, motion on
+    },
     "plan": {
         "angles": [0, 10, 20, 30, 0, -10, -20, -30, 0],
         "hold_s": 30,

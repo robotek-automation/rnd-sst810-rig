@@ -15,7 +15,40 @@
   <span id="ver" class="muted"></span>
 </header>
 
+<nav id="steps">
+  <div class="step" id="st_sensor"><b>1 Sensor</b><span></span></div>
+  <div class="step" id="st_rig"><b>2 Rig</b><span></span></div>
+  <div class="step" id="st_test"><b>3 Test</b><span></span></div>
+  <div class="step" id="st_data"><b>4 Data</b><span></span></div>
+  <div class="step" id="st_cmp"><b>5 Compare</b><span></span></div>
+  <div class="step" id="st_res"><b>6 Result</b><span></span></div>
+</nav>
+
 <main>
+<section class="card" id="sensorCard">
+  <h2>Sensor</h2>
+  <div class="row">
+    <label>Port <select id="sPort"></select></label>
+    <button id="sPorts" title="Look for serial ports again">&#8635;</button>
+    <button id="sConnect" class="go">Connect</button>
+    <button id="sDisconnect">Disconnect</button>
+    <span class="muted">115200 baud, the sensor streams by itself (100 Hz)</span>
+  </div>
+  <div class="lamps">
+    <span class="lamp" id="s_open">port open</span>
+    <span class="lamp" id="s_data">frames</span>
+    <span class="lamp" id="s_rate">rate &ge; 90 Hz</span>
+    <span class="lamp" id="s_motion">acc + gyro</span>
+  </div>
+  <div class="kv">
+    <div>Angle</div><div>X <b id="s_ax" class="big">-</b> &nbsp; Y <span id="s_ay">-</span> deg</div>
+    <div>Acc.</div><div><span id="s_acc">-</span> g &nbsp; |a| <span id="s_g">-</span></div>
+    <div>Gyro</div><div><span id="s_gyro">-</span> deg/s</div>
+    <div>Stream</div><div id="s_stream">-</div>
+  </div>
+  <div id="sMsg" class="msg"></div>
+</section>
+
 <section class="card" id="rigCard">
   <h2>Rig</h2>
   <div class="lamps">
@@ -81,25 +114,30 @@
     <button id="startBtn" class="go">Start test</button>
     <button data-cmd="stop" class="stop">Stop</button>
     <button data-cmd="reset">Reset</button>
-    <span class="grow"></span>
-    <button id="recBtn">Record</button>
   </div>
+  <div id="startWhy" class="msg"></div>
   <div class="kv">
     <div>State</div><div id="seq">-</div>
     <div>Now</div><div id="now">-</div>
     <div>Progress</div><div><progress id="prog" max="1" value="0"></progress> <span id="progTxt"></span></div>
-    <div>Log</div><div id="logInfo">-</div>
+    <div>Rig log</div><div id="logInfo">-</div>
+    <div>Sensor log</div><div id="sLogInfo">-</div>
   </div>
-  <p class="hint">Before Start: the SST810 Monitor connected on this PC, its motion values on, and
-    <b>Start CSV log</b> pressed. Leave both running until the test is done; then compare below.</p>
+  <p class="hint">Start opens both logs, runs the plan and, when it ends, compares them: the result
+    appears below. The test stops by itself if the sensor stream is lost for 2 s.</p>
 </section>
 
 <section class="card" id="cmpCard">
-  <h2>Compare with the sensor</h2>
-  <div class="grid2">
-    <label>Rig log</label><span><select id="rigLog"></select> <button id="refreshLogs">&#8635;</button></span>
-    <label>SST810 Monitor log (CSV)</label><input type="file" id="sensorFile" accept=".csv">
-  </div>
+  <h2>Result</h2>
+  <div id="flowMsg" class="msg"></div>
+  <details id="manual">
+    <summary>Compare an earlier test again</summary>
+    <div class="grid2">
+      <label>Test (rig log)</label><span><select id="rigLog"></select> <button id="refreshLogs">&#8635;</button></span>
+      <label>Another sensor log (optional)</label><input type="file" id="sensorFile" accept=".csv">
+    </div>
+    <div class="row"><button id="analyseBtn">Compare</button><span id="cmpMsg" class="msg"></span></div>
+  </details>
   <details>
     <summary>Thresholds</summary>
     <div class="grid2">
@@ -113,7 +151,6 @@
     </div>
     <button id="saveCheck">Save thresholds</button>
   </details>
-  <div class="row"><button id="analyseBtn" class="go">Compare</button><span id="cmpMsg" class="msg"></span></div>
   <div id="result" hidden>
     <h3 id="verdict"></h3>
     <table class="tbl" id="checks"><thead><tr><th>check</th><th>result</th><th>measured</th><th>limit</th></tr></thead><tbody></tbody></table>

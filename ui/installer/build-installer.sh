@@ -1,10 +1,12 @@
 #!/bin/bash
 # Build the SST810 Rig UI's Windows installer: installer/Output/SST810-Rig-Setup-<ver>.exe.
 #
-# The UI (..) is a Modbus client of the rig's PLC and nothing else; it brings its own Python
-# (the embeddable CPython, downloaded once into installer/.cache/). The payload, as installed:
+# The UI (..) is a Modbus client of the rig's PLC and the SST810's serial link; it brings its own
+# Python (the embeddable CPython) and pyserial, both downloaded once into installer/.cache/ and
+# checked against their hashes. The payload, as installed:
 #   python\          embeddable CPython
 #   ui\              server.py, rigui\, web\, VERSION, SST810Rig.bat/.vbs, AppWindow.ps1
+#   ui\vendor\       pyserial (serial\, its METADATA: BSD licence)
 #   rig_config.json  written by the UI at the first save (kept across upgrades)
 # Logs and reports go to Documents\SST810 Rig.
 #
@@ -19,6 +21,8 @@ REPO="$(git -C "$UI" rev-parse --show-toplevel)"
 VER="$(tr -d ' \r\n' < "$UI/VERSION")"
 PYVER="${PYVER:-3.11.9}"
 PYZIP="python-$PYVER-embed-amd64.zip"
+SERWHL="pyserial-3.5-py2.py3-none-any.whl"
+SERSHA="c4451db6ba391ca6ca299fb3ec7bae67a5c55dde170964c7a14ceefec02f2cf0"
 ISCC="/mnt/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
 [ -x "$ISCC" ] || { echo "ERROR: Inno Setup not found at: $ISCC"; exit 1; }
 REL="${UI#$REPO/}"
@@ -56,9 +60,23 @@ fi
 echo "   from: $SOURCE"
 cp -r "$STAGE/$REL/." "$PAY/ui/"
 rm -rf "$STAGE"
+
+echo "== pyserial 3.5 =="
+[ -f "$HERE/.cache/$SERWHL" ] || curl -fSL -o "$HERE/.cache/$SERWHL" "https://files.pythonhosted.org/packages/py2.py3/p/pyserial/$SERWHL"
+echo "$SERSHA  $HERE/.cache/$SERWHL" | sha256sum -c --quiet || { echo "ERROR: $SERWHL does not match its hash"; exit 1; }
+mkdir -p "$PAY/ui/vendor"
+python3 - "$HERE/.cache/$SERWHL" "$PAY/ui/vendor" <<'PY'
+import sys, zipfile
+z = zipfile.ZipFile(sys.argv[1])
+for n in z.namelist():
+    if n.startswith("serial/"):
+        z.extract(n, sys.argv[2])
+open(sys.argv[2] + "/pyserial-METADATA.txt", "wb").write(z.read("pyserial-3.5.dist-info/METADATA"))
+PY
 find "$PAY" -name "__pycache__" -type d -prune -exec rm -rf {} + 2>/dev/null || true
 
-echo "== start test: the staged UI serves the page =="
+echo "== start test: the staged UI serves the page; pyserial loads =="
+python3 -c "import sys; sys.path.insert(0, '$PAY/ui/vendor'); import serial, serial.tools.list_ports; print('   pyserial', serial.__version__)"
 PORT=18096
 TMPD=$(mktemp -d)
 echo "{\"plc_host\": \"127.0.0.2\", \"plc_port\": 1, \"data_dir\": \"$TMPD/data\"}" > "$TMPD/cfg.json"
@@ -66,7 +84,8 @@ HOME="$TMPD" python3 "$PAY/ui/server.py" --port $PORT --config "$TMPD/cfg.json" 
 PID=$!
 ok=0
 for i in $(seq 1 20); do
-    if curl -sf "http://127.0.0.1:$PORT/api/status" > /dev/null && curl -sf "http://127.0.0.1:$PORT/" | grep -q "SST810 Rig"; then ok=1; break; fi
+    if curl -sf "http://127.0.0.1:$PORT/api/status" > /dev/null && curl -sf "http://127.0.0.1:$PORT/" | grep -q "SST810 Rig" \
+       && curl -sf "http://127.0.0.1:$PORT/api/sensor/ports" | grep -q '"ports"'; then ok=1; break; fi
     sleep 0.3
 done
 kill $PID 2>/dev/null || true
@@ -82,11 +101,15 @@ SST810 Rig $VER -- components and requirements
 
 Built from: $SOURCE.
 
-The screen of the SST810 inclinometer test rig: switches the rig on, runs the test plan (holds at
-a list of angles, back-and-forth swings, a return hold at 0) on the rig's PLC program (RoboPLC),
-logs the axis' position and speed, and compares that log with the SST810 Monitor's CSV log:
-does the sensor hold its angle, follow the axis, and do its rate and acceleration make sense.
-The SST810 Monitor (installed separately) must run on the same PC and log the same test.
+The screen of the SST810 inclinometer test rig, one step after the other:
+  1 sensor   connects the SST810 on its COM port (115200 baud, streaming 100 Hz with its
+             motion values) and checks the stream
+  2 rig      switches the rig on, enables and references the axis (the rig's PLC program, RoboPLC)
+  3 test     runs the test plan: holds at a list of angles, back-and-forth swings, a return hold
+  4 data     logs the sensor and the axis together (the test stops if the sensor is lost)
+  5 compare  compares the two logs when the test ends
+  6 result   PASS/FAIL: does the sensor hold its angle, follow the axis, and do its rate and
+             acceleration make sense; the report is saved beside the logs
 
 Everything below is inside this setup: nothing is downloaded.
 
@@ -94,10 +117,13 @@ MINIMUM REQUIREMENTS
   Windows 10 version 1709 (build 16299) or newer, or Windows 11; 64-bit (x64). 4 GB RAM.
   Disk: about 0.1 GB, plus the logs (about 1 MB per 10 minutes of test).
   The rig's board (MCM20.1) on Ethernet (192.168.0.10 by default), running the rig's PLC program.
+  The SST810 on a serial port of this PC (USB/RS-485 adapter), set up once with the SST810
+  Monitor: ASCII continuous output, 100 Hz, motion values on, 115200 baud.
   Microsoft Edge or Google Chrome (the screen opens in its own window).
 
 THIRD-PARTY COMPONENTS (installed on this PC)
   Python (Windows embeddable)   $PYVER, x64            python.org
+  pyserial                      3.5 (BSD licence)      pypi.org/project/pyserial
 TXT
 sed -i 's/$/\r/' "$PAY/COMPONENTS.txt"
 

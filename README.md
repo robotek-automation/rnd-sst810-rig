@@ -2,14 +2,14 @@
 
 A practical check of a Vigor SST810 / SST811 dynamic inclinometer on one servo axis, not a lab
 test. The axis (an AKD on EtherCAT, robocnc) turns the sensor through known angles; its drive
-feedback is the reference. The sensor is read by the **SST810 Monitor** on the same PC (its own
-CSV log); the PLC never talks to the sensor.
+feedback is the reference. The sensor is read by the rig's screen (**SST810 Rig**) on its COM port;
+the PLC never talks to the sensor.
 
 | folder | what |
 |---|---|
 | `robostudio/` | the RoboStudio project: one AKD axis `ROLL`, axis_id 0, degrees, +-35 deg, 60 deg/s, 400 deg/s2, no I/O cards |
 | `roboplc/` | the RoboPLC program (the rig): bring-up, the test plan, the axis' position and speed for the UI |
-| `ui/` | **SST810 Rig**, the rig's screen (Windows installer): switch on, enable, reference, go to, the test plan, Start / Stop, the log, and the comparison with the sensor's log |
+| `ui/` | **SST810 Rig**, the rig's screen (Windows installer), one step after the other: 1 sensor (connect, check the stream), 2 rig (switch on, enable, reference), 3 test (the plan, Start / Stop), 4 data (both logs), 5 compare, 6 result |
 
 ## What it checks
 
@@ -39,13 +39,25 @@ swings in tables and two plots, and is saved beside the logs (Documents\SST810 R
 1. **RoboStudio**: open `robostudio/`, check the placeholders in its note (the AKD's bus address,
    direction, gear ratio, soft limits against the sensor cable), set the homing method so that
    Reference makes the levelled rig 0 deg, Apply. **RoboPLC Suite**: open `roboplc/`, upload.
-2. Sensor powered at least 20 minutes before (warm-up). **SST810 Monitor**: connect, motion
-   values on (Set up sensor), **Start CSV log**.
-3. **SST810 Rig**: PLC address, Switch on, Enable, Reference; the plan; **Start test**. The UI
-   records the axis while the test runs (Documents\SST810 Rig\rig-<date>.csv). Keep the UI open:
-   without it for 3 s the PLC stops the test.
-4. When it is done: stop the Monitor's log; in **Compare with the sensor** pick the rig log and
-   the Monitor's CSV, **Compare**.
+2. The sensor, once: set it up with the SST810 Monitor (ASCII continuous output, 100 Hz, motion
+   values on, 115200 baud), then close the Monitor (one program per COM port). Power it at least
+   20 minutes before a test (warm-up).
+3. **SST810 Rig**, the steps at the top of the screen go green one after the other:
+   1. **Sensor**: pick the COM port, **Connect** (the next start connects it again). It must
+      stream at >= 90 Hz without gaps, with its accelerometer and gyro values.
+   2. **Rig**: the PLC address, Switch on, Enable, Reference.
+   3. **Start test** (enabled only when 1 and 2 are green). Both logs open under one name
+      (Documents\SST810 Rig\rig-<date>.csv, sensor-<date>.csv). Keep the UI open: without it for
+      3 s the PLC stops the test; without the sensor's stream for 2 s the UI stops it.
+   4. When the test ends, the logs close and are compared; the **Result** shows PASS / FAIL and
+      the report is saved (report-<date>.txt). An earlier test can be compared again (with its
+      own sensor log, or with another CSV, e.g. the SST810 Monitor's).
+
+The reference is the drive's **actual** position (POSIN, the AKD's `PL.FB`), never the command,
+so the drive's lag does not count against the sensor. The axis' **speed** is taken from that
+position (central difference over the PLC's own sample times), not from the drive's speed
+(VELIN): on the AKD that jumps by +-100 deg/s at standstill (one encoder step per sample); it is
+logged (`vel_dps`) but not used.
 
 Both logs carry this PC's clock; the PLC stamps every axis sample with the board's time, and the
 UI maps that to the PC's clock (the fastest poll of the last 10 s), so the poll's delay does not
@@ -64,11 +76,12 @@ land in the comparison. The remaining constant delay is measured as the latency.
 - `roboplc/tests/run.sh`: compiles the PLC program (the Suite's headless build) and builds
   `sim_server`, the program with a simulated robocnc on a Modbus/TCP port (trapezoid moves,
   feedback 2 ms late).
-- `ui/tests/e2e.py <sim_server>`: the UI against it, a short plan end to end, then the
-  comparison against synthetic sensor logs: a good sensor must pass; a wrong scale, an
-  accelerometer-only "angle" and a stuck output must fail. Run both outside `/mnt/c`
+- `ui/tests/e2e.py <sim_server>`: the UI against it and a streaming fake sensor that follows the
+  axis (`ui/tests/stream_sensor.py`, over TCP): the gates, a short plan run, logged and compared to
+  a PASS, the comparison against synthetic sensor logs (a wrong scale, an accelerometer-only
+  "angle" and a stuck output must fail), an operator stop and a lost sensor. Run both outside `/mnt/c`
   (copy `ui/` to a scratch folder).
 - `ui/installer/build-installer.sh`: the Windows installer `ui/installer/Output/SST810-Rig-Setup-<ver>.exe`
-  (its own Python; per-user, no admin rights).
+  (its own Python and pyserial; per-user, no admin rights).
 - Trying the UI on a PC without a board: run `sim_server 15502`, then
   `python3 ui/server.py --port 8096` with `plc_host` 127.0.0.1, `plc_port` 15502.

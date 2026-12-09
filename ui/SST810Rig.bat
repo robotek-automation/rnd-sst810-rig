@@ -10,14 +10,14 @@ if /i "%~1"=="/serve" set "SERVE=1"
 rem ---------------------------------------------------------------------------
 rem  SST810 Rig: the test rig's screen, logger and comparison (web app). The one launcher.
 rem
-rem  server.py beside this file: a Modbus client of the rig's PLC (:502) that shows its state,
-rem  sends the test plan and the commands, logs the axis, and compares the log with the SST810
-rem  Monitor's. Its settings: rig_config.json one folder up. Logs and reports: Documents\SST810 Rig.
+rem  server.py beside this file: reads the SST810 on its COM port and the rig's PLC (:502), sends
+rem  the test plan and the commands, logs the sensor and the axis, and compares the two logs. Its
+rem  settings: rig_config.json one folder up. Logs and reports: Documents\SST810 Rig.
 rem
 rem  Already running? Then this only opens the page. Otherwise THIS WINDOW IS THE SERVER:
 rem  closing it stops the UI (and the PLC stops a running test 3 s later).
 rem
-rem  Python: the installed app's own (..\python), else any Python on the PATH. Standard library only.
+rem  Python: the installed app's own (..\python), else any Python on the PATH. Standard library + pyserial (vendor).
 rem ---------------------------------------------------------------------------
 set "SERVER=%~dp0server.py"
 if not exist "%SERVER%" (

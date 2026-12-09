@@ -5,7 +5,7 @@ one row per NEW position sample (the PLC publishes the board time of each sample
 returns the same sample twice adds no row). Every 0.5 s it changes the heartbeat: the PLC stops
 a running test when the UI is gone for 3 s. Commands and the plan go out from the same thread.
 
-TIME OF A SAMPLE. The rig log is compared with the SST810 Monitor's log, which stamps every
+TIME OF A SAMPLE. The rig log is compared with the sensor's log (sensor.py), which stamps every
 sensor reading with this PC's clock. A sample's PC time is its board time plus the board-to-PC
 offset; the offset is the smallest (PC receive time - board time) seen over the last 10 s, i.e.
 the poll that came back fastest. So a slow poll does not shift its sample in time.
@@ -88,8 +88,9 @@ class RigLink(threading.Thread):
         self.status = {"connected": False, "error": "not connected yet"}
         self.offsets = collections.deque()
         self.offset = None
-        self.log = None          # {"path", "fh", "writer", "rows", "auto", "end_at"}
+        self.log = None          # {"path", "fh", "writer", "rows", "end_at", "flushed"}
         self.last_board_ms = None
+        self.speed = collections.deque()   # (board ms, pos) of the last 0.2 s: the shown speed
         self.hb = 0
         self.stop_flag = False
 
@@ -98,8 +99,7 @@ class RigLink(threading.Thread):
         with self.lock:
             s = dict(self.status)
             lg = self.log
-            s["log"] = None if lg is None else {"file": os.path.basename(lg["path"]), "rows": lg["rows"],
-                                                "auto": lg["auto"]}
+            s["log"] = None if lg is None else {"file": os.path.basename(lg["path"]), "rows": lg["rows"]}
             return s
 
     def request(self, kind, **kw):
@@ -185,26 +185,16 @@ class RigLink(threading.Thread):
                     if st["cmd_last"] < 0:
                         return {"ok": False, "error": "refused: " + st["refused_text"]}
                     if kw["cmd"] == "start":
-                        self._open_log(auto=True)
+                        self._open_log(kw["stamp"], {k: kw.get(k) for k in ("sensor_log", "sensor_port")})
                     return {"ok": True}
             return {"ok": False, "error": "the PLC did not take the command (is the program running?)"}
-        if kind == "record":
-            if kw["on"]:
-                self._open_log(auto=False)
-            else:
-                self._close_log()
-            return {"ok": True}
         return {"ok": False, "error": "unknown action"}
 
     # ---- the log
-    def _open_log(self, auto):
-        with self.lock:
-            if self.log is not None:
-                self.log["auto"] = self.log["auto"] and auto
-                self.log["end_at"] = None
-                return
+    def _open_log(self, stamp, extra):
+        """The test's log; it closes 5 s after the test ends (or by close_log)."""
+        self.close_log()
         d = self.config.data_dir()
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         path = os.path.join(d, "rig-%s.csv" % stamp)
         fh = open(path, "w", newline="", encoding="utf-8")
         wr = csv.writer(fh)
@@ -212,12 +202,11 @@ class RigLink(threading.Thread):
         cfg = self.config.get()
         with open(os.path.join(d, "rig-%s.json" % stamp), "w", encoding="utf-8") as js:
             json.dump({"started": datetime.now().isoformat(timespec="seconds"), "plc": cfg["plc_host"],
-                       "plan": cfg["plan"], "check": cfg["check"], "auto": auto}, js, indent=2)
+                       "plan": cfg["plan"], "check": cfg["check"], **extra}, js, indent=2)
         with self.lock:
-            self.log = {"path": path, "fh": fh, "writer": wr, "rows": 0, "auto": auto, "end_at": None,
-                        "flushed": time.time()}
+            self.log = {"path": path, "fh": fh, "writer": wr, "rows": 0, "end_at": None, "flushed": time.time()}
 
-    def _close_log(self):
+    def close_log(self):
         with self.lock:
             lg, self.log = self.log, None
         if lg:
@@ -228,6 +217,7 @@ class RigLink(threading.Thread):
         # the board-to-PC offset: the fastest answer of the last 10 s
         if self.last_board_ms is not None and b < self.last_board_ms - 1000:
             self.offsets.clear()           # the board restarted (or its clock wrapped)
+            self.speed.clear()
         if b != self.last_board_ms:
             self.offsets.append((t_recv, t_recv - b / 1000.0))
             while self.offsets and self.offsets[0][0] < t_recv - 10.0:
@@ -236,15 +226,21 @@ class RigLink(threading.Thread):
         st["offset_ms"] = None if self.offset is None else round((t_recv - b / 1000.0 - self.offset) * 1000, 1)
         new = b != self.last_board_ms
         self.last_board_ms = b
+        # the screen's speed from the position (the drive's own speed is too noisy to read)
+        if new:
+            self.speed.append((b, st["pos"]))
+            while len(self.speed) > 2 and b - self.speed[0][0] > 200:
+                self.speed.popleft()
+        (b0, p0), (b1, p1) = self.speed[0], self.speed[-1]
+        st["vel_pos"] = (p1 - p0) / ((b1 - b0) / 1000.0) if b1 > b0 else 0.0
         with self.lock:
             lg = self.log
             if lg is None:
                 return
-            if lg["auto"]:
-                if st["seq"] == 1:
-                    lg["end_at"] = None
-                elif lg["end_at"] is None:
-                    lg["end_at"] = t_recv + 5.0
+            if st["seq"] == 1:
+                lg["end_at"] = None
+            elif lg["end_at"] is None:
+                lg["end_at"] = t_recv + 5.0
             if new and self.offset is not None:
                 lg["writer"].writerow([
                     "%.4f" % (b / 1000.0 + self.offset), b, st["seq"], st["phase"], st["act"], st["run"],
@@ -254,6 +250,6 @@ class RigLink(threading.Thread):
                 if t_recv - lg["flushed"] > 2.0:
                     lg["fh"].flush()
                     lg["flushed"] = t_recv
-            close = lg["auto"] and lg["end_at"] is not None and t_recv >= lg["end_at"]
+            close = lg["end_at"] is not None and t_recv >= lg["end_at"]
         if close:
-            self._close_log()
+            self.close_log()

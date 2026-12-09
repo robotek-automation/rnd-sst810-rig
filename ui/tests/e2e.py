@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
 """End-to-end test of the rig: the real PLC program on the simulated robocnc (roboplc/tests/run.sh
-builds sim_server), the UI server against it, a short test plan run through the UI's HTTP API,
-then the comparison against synthetic sensor logs: a good sensor must PASS, a wrong-scale one,
-an accelerometer-only one and a stuck one must FAIL.
+builds sim_server), a streaming fake sensor that follows the axis (stream_sensor.py, over TCP),
+the UI server against both, driven through its HTTP API:
+
+  the gates (no start without the sensor, the rig switched on, enabled, referenced), a short
+  plan run to its end and compared automatically (PASS), the comparison again against synthetic
+  sensor logs (a wrong-scale, an accelerometer-only and a stuck sensor must FAIL), an operator
+  stop and a lost sensor (the test stops, nothing is compared).
 
     python3 ui/tests/e2e.py SIM_SERVER [WORKDIR]
 
 Scratch ports and a scratch HOME; both processes are stopped by pid at the end.
 """
+import csv
 import json
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -24,7 +30,7 @@ sys.path.insert(0, HERE)
 from rigui import analysis  # noqa: E402
 import fake_sensor  # noqa: E402
 
-SIM_PORT, UI_PORT = 15782, 18796
+SIM_PORT, UI_PORT, SENSOR_PORT = 15782, 18796, 15783
 
 
 def http(path, body=None, raw=False):
@@ -49,6 +55,17 @@ def wait(cond, secs, what):
     raise SystemExit("FAIL: timed out waiting for %s: %s" % (what, http("/api/status")["rig"]))
 
 
+def wait_all(cond, secs, what):
+    t0 = time.time()
+    while time.time() - t0 < secs:
+        j = http("/api/status")
+        if cond(j):
+            return j
+        time.sleep(0.1)
+    j = http("/api/status")
+    raise SystemExit("FAIL: timed out waiting for %s: flow %s, sensor %s" % (what, j["flow"], j["sensor"]))
+
+
 def main():
     sim = sys.argv[1]
     work = sys.argv[2] if len(sys.argv) > 2 else tempfile.mkdtemp(prefix="rig_e2e_")
@@ -71,6 +88,10 @@ def main():
         procs.append(subprocess.Popen([sim, str(SIM_PORT)], stdout=open(os.path.join(work, "sim.log"), "w"),
                                       stderr=subprocess.STDOUT))
         time.sleep(0.3)
+        fake = subprocess.Popen([sys.executable, os.path.join(HERE, "stream_sensor.py"), str(SENSOR_PORT),
+                                 str(SIM_PORT)], stdout=open(os.path.join(work, "sensor.log"), "w"),
+                                stderr=subprocess.STDOUT)
+        procs.append(fake)
         procs.append(subprocess.Popen([sys.executable, os.path.join(UI, "server.py"), "--port", str(UI_PORT),
                                        "--config", cfgp], env=env, stdout=open(os.path.join(work, "ui.log"), "w"),
                                       stderr=subprocess.STDOUT))
@@ -81,15 +102,21 @@ def main():
             except OSError:
                 time.sleep(0.1)
         wait(lambda s: True, 5, "the PLC link")
-        r = http("/api/cmd", {"cmd": "start"})
-        assert not r["ok"] and "not ready" in r["error"], r
+        r = http("/api/test/start", {})
+        assert not r["ok"] and "sensor: not connected" in r["error"], r
+        print("ok  start refused without the sensor:", r["error"])
+        assert http("/api/sensor/connect", {"port": "tcp:127.0.0.1:%d" % SENSOR_PORT})["ok"]
+        j = wait_all(lambda j: j["sensor"]["gate"], 10, "the sensor gate")
+        print("ok  sensor: %s" % j["sensor"]["gate_text"])
+        r = http("/api/test/start", {})
+        assert not r["ok"] and "rig: switch the rig on" in r["error"], r
         print("ok  start refused while off:", r["error"])
         assert http("/api/cmd", {"cmd": "machine_on"})["ok"]
         wait(lambda s: s["ready"], 10, "ready")
         assert http("/api/cmd", {"cmd": "enable"})["ok"]
         wait(lambda s: s["enabled"], 5, "enabled")
-        r = http("/api/cmd", {"cmd": "start"})
-        assert not r["ok"] and "referenced" in r["error"], r
+        r = http("/api/test/start", {})
+        assert not r["ok"] and "reference" in r["error"], r
         print("ok  start refused before the reference:", r["error"])
         assert http("/api/cmd", {"cmd": "reference"})["ok"]
         wait(lambda s: s["homed"], 10, "referenced")
@@ -105,20 +132,52 @@ def main():
         except urllib.error.HTTPError as e:
             assert e.code == 400
         print("ok  a plan beyond the limit is refused")
-        r = http("/api/cmd", {"cmd": "start"})
+        r = http("/api/test/start", {})
         assert r["ok"], r
+        try:                                   # a start goes only through the gates
+            http("/api/cmd", {"cmd": "start"})
+            raise SystemExit("FAIL: /api/cmd start was taken")
+        except urllib.error.HTTPError as e:
+            assert e.code == 400
         t0 = time.time()
-        s = wait(lambda s: s["seq"] != 1, 120, "the test to end")
-        assert s["seq"] == 2, s
-        print("ok  test done in %.0f s, %d segments" % (time.time() - t0, s["nruns"]))
-        time.sleep(6)   # the auto log closes 5 s after the test
+        j = wait_all(lambda j: j["flow"]["state"] in ("result", "aborted"), 150, "the result")
+        f = j["flow"]
+        assert f["state"] == "result", f
+        print("ok  test run, logged and compared in %.0f s: %s" % (time.time() - t0, f["run"]["verdict"]))
+        rep = http("/api/flow/report")
+        fails = [c["name"] for c in rep["checks"] if not c["result"]]
+        print("    latency %s ms, lever arm %s m, sensor %s Hz, fails: %s" % (
+            rep["info"].get("latency_ms"), rep["info"].get("lever_arm_m"), rep["info"].get("sensor_rate_hz"),
+            ", ".join(fails) or "-"))
+        if not f["run"]["ok"]:
+            print(json.dumps({k: rep[k] for k in ("checks", "notes", "info")}, indent=1))
+            raise SystemExit("FAIL: the streamed good sensor did not pass")
+        assert j["rig"]["log"] is None and j["sensor"]["log"] is None
         logs = http("/api/logs")["logs"]
-        assert logs and logs[0]["name"].startswith("rig-"), logs
-        assert http("/api/status")["rig"]["log"] is None
+        assert logs and logs[0]["name"] == f["run"]["rig_log"] and logs[0]["sensor"] == f["run"]["sensor_log"], logs
+        assert os.path.exists(os.path.join(data, "report-%s.txt" % f["run"]["stamp"]))
         rig_name = logs[0]["name"]
         rig = analysis.load_rig(os.path.join(data, rig_name))
         dts = [b["t"] - a["t"] for a, b in zip(rig, rig[1:])]
         print("ok  rig log: %d rows, median %.0f ms apart" % (len(rig), 1000 * sorted(dts)[len(dts) // 2]))
+        rep2 = http("/api/analyse?rig=%s&sensor=%s" % (rig_name, logs[0]["sensor"]), b"", raw=True)
+        assert rep2.get("ok") is True, rep2
+        print("ok  compared again from the saved logs: %s" % rep2["verdict"])
+        # the real AKD's speed (VELIN) jumps by +-100 deg/s at standstill: it must not matter
+        noisy = "rig-%s-1.csv" % f["run"]["stamp"]
+        with open(os.path.join(data, rig_name), newline="") as src, \
+                open(os.path.join(data, noisy), "w", newline="") as dst:
+            rd, rnd = csv.DictReader(src), random.Random(3)
+            wr = csv.DictWriter(dst, fieldnames=rd.fieldnames)
+            wr.writeheader()
+            for row in rd:
+                row["vel_dps"] = "%.4f" % (float(row["vel_dps"]) + rnd.uniform(-130, 130))
+                wr.writerow(row)
+        shutil.copy(os.path.join(data, logs[0]["sensor"]), os.path.join(data, "sensor-%s-1.csv" % f["run"]["stamp"]))
+        rep3 = http("/api/analyse?rig=%s&sensor=sensor-%s-1.csv" % (noisy, f["run"]["stamp"]), b"", raw=True)
+        assert rep3.get("ok") is True, {k: rep3.get(k) for k in ("checks", "error")}
+        print("ok  with the drive's speed +-130 deg/s noisy: %s, gyro %s" % (
+            rep3["verdict"][:4], [c["value"] for c in rep3["checks"] if c["name"] == "Gyro rate"]))
         expect = {"good": True, "scale": False, "accel": False, "stuck": False}
         for kind, ok in expect.items():
             p = os.path.join(work, "sensor-%s.csv" % kind)
@@ -134,12 +193,22 @@ def main():
                 raise SystemExit("FAIL: %s sensor" % kind)
         print("report:", rep["saved"])
         # a stop while running
-        assert http("/api/cmd", {"cmd": "start"})["ok"]
+        assert http("/api/test/start", {})["ok"]
         wait(lambda s: s["seq"] == 1 and s["run"] >= 1, 20, "running again")
         assert http("/api/cmd", {"cmd": "stop"})["ok"]
         s = wait(lambda s: s["seq"] != 1, 5, "stopped")
         assert s["seq"] == 3 and s["err"] == 10, s
-        print("ok  stop: %s, %s" % (s["seq_text"], s["err_text"]))
+        j = wait_all(lambda j: j["flow"]["state"] == "aborted", 15, "the stopped test")
+        print("ok  stop: %s" % j["flow"]["run"]["why"])
+        # the sensor lost while running: the test stops by itself
+        wait(lambda s: not s["moving"], 10, "standstill")
+        assert http("/api/test/start", {})["ok"]
+        wait(lambda s: s["seq"] == 1 and s["run"] >= 1, 20, "running a third time")
+        fake.terminate()
+        fake.wait(timeout=5)
+        j = wait_all(lambda j: j["flow"]["state"] == "aborted", 20, "the test stopped by the lost sensor")
+        assert "sensor lost" in j["flow"]["run"]["why"] and j["rig"]["seq"] == 3, j["flow"]
+        print("ok  sensor lost: %s" % j["flow"]["run"]["why"])
         print("E2E PASS")
     finally:
         for p in procs:

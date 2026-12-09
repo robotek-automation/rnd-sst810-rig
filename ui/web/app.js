@@ -1,8 +1,8 @@
-// SST810 Rig UI: status 4x a second, commands, the plan, the comparison.
+// SST810 Rig UI: status 4x a second, the sensor, commands, the plan, the test and its result.
 'use strict';
 const $ = (id) => document.getElementById(id);
 let cfg = null;
-let last = null;
+let reportId = -1;
 
 async function api(path, body, raw) {
   const opt = body === undefined ? {} : {
@@ -38,8 +38,14 @@ async function poll() {
     return;
   }
   $('ver').textContent = 'v' + j.version;
+  paintSensor(j.sensor);
+  paintFlow(j.flow, j.rig, j.sensor);
+  if (j.flow.report_id !== reportId) {
+    reportId = j.flow.report_id;
+    if (reportId > 0) api('/api/flow/report').then((r) => { if (r && r.checks) showReport(r); });
+    refreshLogs();
+  }
   const s = j.rig;
-  last = s;
   $('planTime').textContent = hms(j.plan_s);
   if (!s.connected) {
     $('conn').textContent = 'no PLC: ' + (s.error || ''); $('conn').className = 'badge bad';
@@ -51,7 +57,7 @@ async function poll() {
   for (const k of ['on', 'link', 'drives', 'ready', 'enabled', 'homed', 'moving']) $('l_' + k).classList.toggle('on', !!s[k]);
   $('machine').textContent = s.machine_text;
   $('pos').textContent = fmt(s.pos, 3);
-  $('vel').textContent = fmt(s.vel, 2);
+  $('vel').textContent = fmt(s.vel_pos, 2);
   $('target').textContent = fmt(s.target, 3);
   let st = s.seq_text;
   if (s.seq >= 3 && s.err_text) st += ': ' + s.err_text;
@@ -68,16 +74,89 @@ async function poll() {
   $('prog').value = s.seq === 2 ? s.nruns : Math.max(0, s.run - (s.act === 2 || s.act === 3 ? 1 : 0));
   $('progTxt').textContent = s.nruns ? (s.run + ' / ' + s.nruns) : '';
   const running = s.seq === 1;
-  $('startBtn').disabled = running;
   $('savePlan').disabled = running;
   $('gotoBtn').disabled = running;
-  if (s.log) {
-    $('logInfo').textContent = 'recording ' + s.log.file + ', ' + s.log.rows + ' rows' + (s.log.auto ? ' (stops 5 s after the test)' : '');
-    $('recBtn').textContent = 'Stop recording'; $('recBtn').classList.add('rec');
+  $('logInfo').textContent = s.log ? s.log.file + ', ' + s.log.rows + ' rows' : '-';
+}
+
+// ------------------------------------------------------------------ sensor
+function paintSensor(x) {
+  const lamp = (id, on) => $(id).classList.toggle('on', !!on);
+  lamp('s_open', x.connected);
+  lamp('s_data', x.connected && x.age_s !== null && x.age_s < 0.5);
+  lamp('s_rate', x.connected && x.hz >= 90);
+  lamp('s_motion', x.connected && x.motion);
+  const l = x.connected ? x.last : null;
+  $('s_ax').textContent = l ? fmt(l.angle_x, 3) : '-';
+  $('s_ay').textContent = l ? fmt(l.angle_y, 3) : '-';
+  if (l && l.acc_x !== null) {
+    $('s_acc').textContent = [l.acc_x, l.acc_y, l.acc_z].map((v) => fmt(v, 4)).join('  ');
+    $('s_g').textContent = fmt(Math.hypot(l.acc_x, l.acc_y, l.acc_z), 4);
+    $('s_gyro').textContent = [l.gyro_x, l.gyro_y, l.gyro_z].map((v) => fmt(v, 2)).join('  ');
   } else {
-    $('logInfo').textContent = 'not recording';
-    $('recBtn').textContent = 'Record'; $('recBtn').classList.remove('rec');
+    $('s_acc').textContent = $('s_g').textContent = $('s_gyro').textContent = '-';
   }
+  $('s_stream').textContent = x.connected ? x.hz.toFixed(1) + ' Hz, ' + x.frames + ' frames, largest gap ' +
+    x.max_gap_ms + ' ms (5 s)' : '-';
+  msg($('sMsg'), x.gate ? '' : x.gate_text, !!x.want && !x.gate && x.open_s > 3);
+  $('sConnect').disabled = !!x.want;
+  $('sDisconnect').disabled = !x.want;
+  $('sPort').disabled = !!x.want;
+  $('sLogInfo').textContent = x.log ? x.log.file + ', ' + x.log.rows + ' rows' : '-';
+}
+
+async function loadPorts() {
+  const j = await api('/api/sensor/ports');
+  const sel = $('sPort');
+  const cur = sel.value || j.last;
+  sel.innerHTML = '';
+  const ports = j.ports || [];
+  if (j.last && !ports.some((p) => p.port === j.last)) ports.unshift({port: j.last, text: 'last used'});
+  for (const p of ports) {
+    const o = document.createElement('option');
+    o.value = p.port; o.textContent = p.port + ' ' + p.text;
+    sel.appendChild(o);
+  }
+  if (!ports.length) { const o = document.createElement('option'); o.value = ''; o.textContent = 'no serial port found'; sel.appendChild(o); }
+  if (cur) sel.value = cur;
+}
+
+// ------------------------------------------------------------------ the steps
+const FLOW_TEXT = {idle: '', running: 'running', comparing: 'comparing', result: 'done', aborted: 'stopped'};
+
+function paintFlow(f, rig, sen) {
+  const set = (id, cls, text) => { $(id).className = 'step ' + cls; $(id).querySelector('span').textContent = text; };
+  const st = f.state;
+  const active = st === 'running' || st === 'comparing';
+  set('st_sensor', f.sensor_ok ? 'done' : (active ? 'bad' : 'now'), f.sensor_why);
+  set('st_rig', active ? 'done' : (f.rig_ok ? 'done' : (f.sensor_ok ? 'now' : 'wait')), active ? 'test running' : f.rig_why);
+  const run = f.run;
+  if (st === 'running') {
+    set('st_test', 'now', rig.connected && rig.seq === 1 ? (rig.run + ' / ' + rig.nruns + ', ' + rig.act_text) : 'ending');
+    set('st_data', 'now', (rig.log ? rig.log.rows : 0) + ' axis rows, ' + (sen.log ? sen.log.rows : 0) + ' sensor rows');
+    set('st_cmp', 'wait', ''); set('st_res', 'wait', '');
+  } else if (st === 'comparing') {
+    set('st_test', 'done', 'done'); set('st_data', 'done', 'saved'); set('st_cmp', 'now', 'comparing'); set('st_res', 'wait', '');
+  } else if (st === 'result') {
+    set('st_test', 'done', 'done ' + run.started); set('st_data', 'done', run.stamp); set('st_cmp', 'done', 'done');
+    set('st_res', run.ok ? 'done' : 'bad', run.ok ? 'PASS' : 'FAIL');
+  } else if (st === 'aborted') {
+    set('st_test', 'bad', run.why); set('st_data', 'wait', 'not compared'); set('st_cmp', 'wait', ''); set('st_res', 'bad', 'no result');
+  } else {
+    set('st_test', f.can_start ? 'now' : 'wait', f.can_start ? 'press Start test' : '');
+    set('st_data', 'wait', ''); set('st_cmp', 'wait', ''); set('st_res', 'wait', '');
+  }
+  $('startBtn').disabled = !f.can_start;
+  let why = '';
+  if (!f.can_start && !active) why = !f.sensor_ok ? 'Sensor: ' + f.sensor_why : (!f.rig_ok ? 'Rig: ' + f.rig_why : '');
+  msg($('startWhy'), why);
+  let fm = '';
+  if (st === 'running') fm = 'Test ' + run.stamp + ' running since ' + run.started + '.';
+  else if (st === 'comparing') fm = 'Comparing ' + run.rig_log + ' with ' + run.sensor_log + ' ...';
+  else if (st === 'aborted') fm = 'Test ' + run.stamp + ' stopped: ' + run.why + '. Its logs are kept; nothing was compared.';
+  else if (st === 'result') fm = 'Test ' + run.stamp + ': ' + run.verdict;
+  msg($('flowMsg'), fm, st === 'aborted');
+  $('flowMsg').dataset.state = FLOW_TEXT[st] || '';
 }
 
 async function command(cmd, extra) {
@@ -143,7 +222,9 @@ async function refreshLogs() {
   sel.innerHTML = '';
   for (const l of j.logs || []) {
     const o = document.createElement('option');
-    o.value = l.name; o.textContent = l.name + '  (' + l.kb + ' kB' + (l.report ? ', compared' : '') + ')';
+    o.value = l.name;
+    o.textContent = l.name + '  (' + l.kb + ' kB' + (l.sensor ? ', sensor log' : ', NO sensor log') + (l.report ? ', compared' : '') + ')';
+    o.dataset.sensor = l.sensor || '';
     sel.appendChild(o);
   }
   if (cur) sel.value = cur;
@@ -152,12 +233,16 @@ async function refreshLogs() {
 
 async function analyse() {
   const f = $('sensorFile').files[0];
-  if (!$('rigLog').value) { msg($('cmpMsg'), 'no rig log yet', true); return; }
-  if (!f) { msg($('cmpMsg'), 'choose the SST810 Monitor CSV of the same time', true); return; }
-  msg($('cmpMsg'), 'comparing ' + f.name + ' ...');
+  const opt = $('rigLog').selectedOptions[0];
+  if (!opt) { msg($('cmpMsg'), 'no test yet', true); return; }
+  const paired = opt.dataset.sensor;
+  if (!f && !paired) { msg($('cmpMsg'), 'this test has no sensor log: choose one', true); return; }
+  const name = f ? f.name : paired;
+  msg($('cmpMsg'), 'comparing with ' + name + ' ...');
   $('analyseBtn').disabled = true;
   try {
-    const j = await api('/api/analyse?rig=' + encodeURIComponent($('rigLog').value) + '&sensor=' + encodeURIComponent(f.name), f, true);
+    const q = '/api/analyse?rig=' + encodeURIComponent(opt.value) + '&sensor=' + encodeURIComponent(name);
+    const j = f ? await api(q, f, true) : await api(q, '', true);
     if (j.error) { msg($('cmpMsg'), j.error, true); return; }
     msg($('cmpMsg'), '');
     showReport(j);
@@ -176,6 +261,7 @@ function cell(tr, v, cls) {
 
 function showReport(r) {
   $('result').hidden = false;
+  if ($('manual').open === false) $('result').scrollIntoView({behavior: 'smooth', block: 'start'});
   $('verdict').textContent = r.verdict;
   $('verdict').className = r.ok ? 'pass' : 'fail';
   const cb = $('checks').tBodies[0]; cb.innerHTML = '';
@@ -273,14 +359,21 @@ $('gotoBtn').addEventListener('click', async () => {
 });
 $('startBtn').addEventListener('click', async () => {
   if (!(await savePlan())) return;
-  if (!confirm('Start the test?\n\nThe SST810 Monitor must be logging (Start CSV log) on this PC.\nThe test takes about ' + $('planTime').textContent + '.')) return;
-  command('start');
-});
-$('recBtn').addEventListener('click', async () => {
-  const on = !(last && last.log);
-  const j = await api('/api/record', {on});
-  msg($('cmdMsg'), j.ok ? '' : j.error, !j.ok);
+  if (!confirm('Start the test?\n\nThe axis moves through the plan for about ' + $('planTime').textContent +
+    '.\nThe sensor and the axis are logged; the comparison runs at the end.')) return;
+  msg($('startWhy'), 'starting ...');
+  const j = await api('/api/test/start', {});
+  msg($('startWhy'), j.ok ? '' : j.error, !j.ok);
   refreshLogs();
+});
+$('sPorts').addEventListener('click', loadPorts);
+$('sConnect').addEventListener('click', async () => {
+  const j = await api('/api/sensor/connect', {port: $('sPort').value});
+  msg($('sMsg'), j.ok ? 'opening ...' : j.error, !j.ok);
+});
+$('sDisconnect').addEventListener('click', async () => {
+  const j = await api('/api/sensor/disconnect', {});
+  msg($('sMsg'), j.ok ? '' : j.error, !j.ok);
 });
 $('savePlan').addEventListener('click', savePlan);
 $('saveHost').addEventListener('click', async () => {
@@ -298,6 +391,7 @@ $('analyseBtn').addEventListener('click', analyse);
 
 (async () => {
   fillConfig(await api('/api/config'));
+  loadPorts();
   refreshLogs();
   poll();
   setInterval(poll, 250);

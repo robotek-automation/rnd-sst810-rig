@@ -1,10 +1,12 @@
-"""Compare the SST810 Monitor's CSV with the rig's log: does the sensor hold its angle, follow the
+"""Compare the sensor's log with the rig's log: does the sensor hold its angle, follow the
 axis, and do its rate and acceleration readings make sense? Plain Python (no numpy).
 
-The sensor log (SST810 Monitor, "Start CSV log"): unix_time (s, this PC's clock), angle_x_deg,
+The sensor log (sensor.py, or the SST810 Monitor's "Start CSV log": the same columns): unix_time (s, this PC's clock), angle_x_deg,
 angle_y_deg, acc_x/y/z (g), gyro_x/y/z (deg/s). The rig log (worker.py): t_unix (the same PC
 clock), act (1 move, 2 hold, 3 swing), run, target_deg, pos_deg (the drive's feedback: the
-reference), vel_dps.
+reference), vel_dps (the drive's speed: logged, NOT used: the AKD's raw speed jumps by +-100 deg/s
+at standstill, one encoder step per sample; the axis' speed is taken from pos_deg instead, see
+axis_speed()).
 
 Where the sensor sits on the arm does not matter for the angle and the rate: every point of a
 rigid body turns by the same angle at the same rate. Only the accelerations see the lever arm
@@ -77,22 +79,36 @@ def load_rig(path):
                 continue
             rows.append({"t": t, "act": int(r["act"]), "run": int(r["run"]), "seq": int(r["seq"]),
                          "target": float(r["target_deg"]), "pos": float(r["pos_deg"]),
-                         "vel": float(r["vel_dps"])})
+                         "vel_drive": float(r["vel_dps"])})
     rows.sort(key=lambda r: r["t"])
+    axis_speed(rows)
     return rows
+
+
+def axis_speed(rows, span=0.2):
+    """Each row's "vel" (deg/s) from the drive's position: the central difference to the samples
+    about 50 ms before and after (the PLC's own sample times, so the poll's delay does not enter).
+    Exact for a constant acceleration; the position's 0.004 deg noise gives ~0.05 deg/s. Across a
+    gap (> span) the one-sided difference; with no neighbour at all, 0."""
+    n = len(rows)
+    for i, r in enumerate(rows):
+        a = rows[i - 1] if i > 0 and r["t"] - rows[i - 1]["t"] <= span else None
+        b = rows[i + 1] if i + 1 < n and rows[i + 1]["t"] - r["t"] <= span else None
+        p, q = a or r, b or r
+        r["vel"] = (q["pos"] - p["pos"]) / (q["t"] - p["t"]) if q["t"] > p["t"] else 0.0
 
 
 SENSOR_COLS = ("angle_x_deg", "angle_y_deg", "acc_x", "acc_y", "acc_z", "gyro_x", "gyro_y", "gyro_z")
 
 
 def load_sensor(lines, t0=None, t1=None):
-    """lines: an iterable of text lines of the Monitor's CSV. Keeps [t0, t1] only."""
+    """lines: an iterable of text lines of a sensor log. Keeps [t0, t1] only."""
     out = {"t": []}
     for c in SENSOR_COLS:
         out[c] = []
     rd = csv.DictReader(lines)
     if not rd.fieldnames or "unix_time" not in rd.fieldnames:
-        raise ValueError("this is not an SST810 Monitor log (no unix_time column)")
+        raise ValueError("this is not a sensor log (no unix_time column)")
     for r in rd:
         t = _f(r.get("unix_time"))
         if t is None or (t0 is not None and t < t0) or (t1 is not None and t > t1):
@@ -174,7 +190,7 @@ def analyse(rig, sensor, check):
     rep["info"]["sensor_gaps_50ms"] = gaps
     chk("Sensor stream", rate >= 90 and gaps <= max(3, len(st) // 20000),
         "%.1f Hz, %d gaps > 50 ms" % (rate, gaps), ">= 90 Hz, no gaps",
-        "the Monitor must log the whole test at its full rate")
+        "the sensor must stream the whole test at its full rate")
 
     ser = {c: Series(st, sensor[c]) for c in SENSOR_COLS}
     segs = segments(rig)
