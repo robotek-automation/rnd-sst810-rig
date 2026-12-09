@@ -15,12 +15,12 @@ OFF = _sw(False, 10.0, 10.0, 50, 5)
 # What every test is judged by unless it says otherwise.
 CHECK = {
     "settle_s": 5.0,         # the first seconds of every hold are not judged
-    "hold_tol": 0.10,        # deg: sensor vs axis at every hold (zero = the first hold)
+    "hold_tol": 0.10,        # deg: sensor vs axis at every hold (zero = the first hold); includes the
+                             # motor feedback's own error, so not tighter until that is known
     "noise_tol": 0.02,       # deg: 1 sigma at rest
     "drift_tol": 0.05,       # deg: change within one hold; range of the 10-min means in a long hold
-    "dyn_tol": 0.50,         # deg: p99 error while swinging (latency taken out)
-    "amp_tol": 2.0,          # %: the swing's amplitude, sensor vs axis
-    "lat_tol": 50.0,         # ms: the sensor's latency (and its spread between swing sets <= 10 ms)
+    "dyn_tol": 0.50,         # deg: p99 error while swinging (latency taken out); slow swings only
+    "amp_tol": 2.0,          # %: the swing's amplitude, sensor vs axis; slow swings only
     "rate_tol": 5.0,         # %: gyro gain against the axis speed
     "gain_tol": 3.0,         # %: angle gain against the axis
     "accel_reject": False,   # judge the rejection of sideways acceleration (the stress test)
@@ -50,19 +50,21 @@ TESTS = [
      "plan": _plan([0, 10, -10, 0], 20, [_sw(True, 5.0, 10.0, 50, 3), _sw(True, 15.0, 20.0, 100, 3)], 20),
      "check": {}},
     {"id": "static", "name": "Static accuracy", "log": "full",
-     "about": "A staircase 0 .. +30 .. 0 .. -30 .. 0 in 10 deg steps, 60 s each: accuracy at every angle "
-              "to the static grade (0.05 deg), the same angle reached from above and from below.",
+     "about": "A staircase 0 .. +30 .. 0 .. -30 .. 0 in 10 deg steps, 60 s each: the angle at every step "
+              "(within 0.1 deg: that includes the motor feedback's own error), the same angle reached from "
+              "above and from below, noise and steadiness.",
      "plan": _plan([0, 10, 20, 30, 20, 10, 0, -10, -20, -30, -20, -10, 0], 60, do_return=False),
-     "check": {"settle_s": 10.0, "hold_tol": 0.05, "drift_tol": 0.03}},
+     "check": {"settle_s": 10.0, "drift_tol": 0.03}},
     {"id": "ship", "name": "Ship roll", "log": "full",
      "about": "Swings shaped like a ship's roll: 10 and 20 deg at 10 s, 30 deg at 8 s, 20 deg at 12 s, "
-              "10 cycles each. The angle must follow (amplitude 1 +- 2 %), latency <= 50 ms and steady.",
+              "10 cycles each. The angle must follow (p99 0.5 deg, amplitude 1 +- 2 %), the gyro must read "
+              "the speed. The latency is measured.",
      "plan": _plan([0], 30, [_ship(10.0, 10, 10), _ship(20.0, 10, 10), _ship(30.0, 8, 10), _ship(20.0, 12, 10)], 60),
      "check": {}},
     {"id": "stress", "name": "Acceleration stress", "log": "full",
      "about": "The fastest swings the rig allows (60 deg/s, 400 deg/s2): the sideways acceleration at the "
-              "sensor (lever arm x angular acceleration) disturbs the raw accelerometer by several degrees; "
-              "the sensor's angle must stay within 0.5 deg.",
+              "sensor (lever arm x angular acceleration) throws the raw accelerometer's tilt off by degrees; "
+              "the sensor's angle must be off by 3 x less. Too fast to judge the angle itself on this rig.",
      "plan": _plan([0], 20, [_sw(True, 5.0, 40.0, 400, 10), _sw(True, 10.0, 60.0, 400, 10),
                              _sw(True, 20.0, 60.0, 400, 6), _sw(True, 30.0, 60.0, 400, 4)], 30),
      "check": {"accel_reject": True}},

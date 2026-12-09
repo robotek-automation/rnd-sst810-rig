@@ -151,8 +151,12 @@ def main():
         print("ok  test run, logged and compared in %.0f s: %s" % (time.time() - t0, f["run"]["verdict"]))
         rep = http("/api/flow/report")
         names = [c["name"] for c in rep["checks"]]
-        for need in ("Holds: same angle again", "Swings: amplitude", "Swings: other angle", "Latency"):
+        for need in ("Holds: same angle again", "Swings: angle", "Swings: amplitude", "Gyro rate"):
             assert need in names, (need, names)
+        meas = [m["name"] for m in rep["measured"]]
+        for need in ("Latency", "Fast swings: angle", "Other angle while swinging"):
+            assert need in meas, (need, meas)
+        assert [x["judged"] for x in rep["swings"]] == [True, False], rep["swings"]   # 10 deg/s ok, 200 deg/s2 not
         assert rep["info"]["test"] == "E2E short", rep["info"]
         fails = [c["name"] for c in rep["checks"] if not c["result"]]
         print("    latency %s ms, lever arm %s m, sensor %s Hz, fails: %s" % (

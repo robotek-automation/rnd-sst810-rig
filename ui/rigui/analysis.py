@@ -19,6 +19,13 @@ import math
 
 G = 9.80665
 
+# Swings slow enough to judge the sensor against the axis: up to this speed and acceleration the
+# rig's own errors stay well under the limits (the PC's time stamps jitter by a few ms, i.e. at
+# 30 deg/s about 0.15 deg; the arm hardly bends). Faster swings are measured, not judged: there
+# the "error" would be partly the rig's. Their raw accelerometer is what the stress test needs.
+JUDGE_VMAX = 31.0      # deg/s
+JUDGE_AMAX = 110.0     # deg/s2
+
 
 # ---------------------------------------------------------------- small statistics
 def mean(x):
@@ -171,8 +178,8 @@ def segments(rig):
 
 def analyse(rig, sensor, check):
     """rig: load_rig(); sensor: load_sensor(); check: config 'check'. Returns the report dict."""
-    rep = {"ok": True, "verdict": "", "checks": [], "holds": [], "swings": [], "long_holds": [], "notes": [],
-           "info": {}, "plot": None}
+    rep = {"ok": True, "verdict": "", "checks": [], "measured": [], "holds": [], "swings": [], "long_holds": [],
+           "notes": [], "info": {}, "plot": None}
 
     def chk(name, passed, value, limit, why=""):
         rep["checks"].append({"name": name, "result": passed, "value": value, "limit": limit, "why": why})
@@ -251,27 +258,34 @@ def analyse(rig, sensor, check):
         "a sensor that turns 1 deg must read 1 deg; off = a scale error, or the sensor's axis is not "
         "parallel to the motor shaft (cos of the misalignment)")
 
-    # ---- latency: the time shift that best lines the sensor angle up with the axis
-    tau = 0.0
-    sw_rows = [r for s in swings for r in s["rows"]] if not avg else []
+    def measured(name, value, why):
+        rep["measured"].append({"name": name, "value": value, "why": why})
+
     if avg and swings:
         rep["notes"].append("Swings are not judged in a log of 1 s averages.")
         swings = []
-    taus = []
+    # which swing sets are slow enough to judge (see JUDGE_VMAX)
+    alpha = _alpha(rig) if swings else {}
+    for s in swings:
+        s["vmax"] = max(abs(r["vel"]) for r in s["rows"])
+        al = [abs(alpha[r["t"]]) for r in s["rows"] if r["t"] in alpha]
+        s["amax"] = pct(al, 95) if al else 0.0
+        s["judged"] = s["vmax"] <= JUDGE_VMAX and s["amax"] <= JUDGE_AMAX
+    judged = [s for s in swings if s["judged"]]
+    sw_rows = [r for s in (judged or swings) for r in s["rows"]]
+
+    # ---- latency: the time shift that best lines the sensor angle up with the axis. Measured, not
+    # judged: it includes the serial link to this PC and the PLC's sampling, not the sensor alone.
+    tau = 0.0
     if sw_rows:
         tau = _latency(ser[ang_col], sign, sw_rows)
         taus = [_latency(ser[ang_col], sign, s["rows"]) for s in swings]
         taus = [x for x in taus if not math.isinf(x)]
-    rep["info"]["latency_ms"] = fnum(tau * 1000, 0)
-    if sw_rows:
-        lt = float(check["lat_tol"]) / 1000.0
-        spread = (max(taus) - min(taus)) if len(taus) > 1 else 0.0
         rep["info"]["latency_per_swing_ms"] = ", ".join("%.0f" % (x * 1000) for x in taus)
-        chk("Latency", -0.02 <= tau <= lt and spread <= 0.010,
-            "%.0f ms (swing sets %.0f .. %.0f ms)" % (tau * 1000, 1000 * min(taus or [tau]), 1000 * max(taus or [tau])),
-            "0 .. %.0f ms, spread <= 10 ms" % (lt * 1000),
-            "how late the sensor's angle follows the axis (the PC's receive time included), and that it "
-            "does not change with the motion")
+        measured("Latency", "%.0f ms (swing sets %s ms)" % (tau * 1000, rep["info"]["latency_per_swing_ms"]),
+                 "how late the angle arrives on this PC: the sensor's filter plus the serial link and the "
+                 "PLC's sampling; taken out before the angle is judged")
+    rep["info"]["latency_ms"] = fnum(tau * 1000, 0)
 
     # ---- the accelerometer's own tilt: which pair of axes, which way (fitted on the holds)
     acc_tilt = _acc_tilt(ser, holds, ang_col, sign, check)
@@ -421,7 +435,6 @@ def analyse(rig, sensor, check):
         rep["info"]["gyro"] = gyro["name"] if gyro else None
         rep["info"]["gyro_gain"] = fnum(gyro["gain"], 4) if gyro else None
         rep["info"]["gyro_latency_ms"] = fnum(gyro["lag"] * 1000, 0) if gyro else None
-        alpha = _alpha(rig)
         lever = []
         # the other angle: how it moves with the axis at rest (the mount's alignment), so that
         # what remains while swinging is the sensor's own cross-coupling
@@ -438,7 +451,7 @@ def analyse(rig, sensor, check):
         rep["info"]["other_angle_per_deg"] = fnum(ko, 4)
         for s in swings:
             rows = s["rows"]
-            e, eg, ea, vmax = [], [], [], 0.0
+            e, eg, ea = [], [], []
             frozen_vals, xs, ys, cross = [], [], [], []
             for r in rows:
                 v = ser[ang_col].at(r["t"] + tau)
@@ -451,7 +464,6 @@ def analyse(rig, sensor, check):
                 o = ser[other_col].at(r["t"] + tau)
                 if o is not None:
                     cross.append(abs(o - (ko * r["pos"] + bo)))
-                vmax = max(vmax, abs(r["vel"]))
                 if gyro:
                     g = gyro["at"](r["t"] + gyro["lag"])
                     if g is not None:
@@ -469,8 +481,8 @@ def analyse(rig, sensor, check):
             k_amp = linreg(xs, ys)[0]
             dur = rows[-1]["t"] - rows[0]["t"]
             tenth = max(1, len(e) // 10)
-            sw = {"run": s["run"], "amp": fnum(max(abs(r["target"]) for r in rows), 2), "vmax": fnum(vmax, 1),
-                  "gain": fnum(k_amp, 4), "secs": fnum(dur, 0),
+            sw = {"run": s["run"], "amp": fnum(max(abs(r["target"]) for r in rows), 2), "vmax": fnum(s["vmax"], 1),
+                  "amax": fnum(s["amax"], 0), "judged": s["judged"], "gain": fnum(k_amp, 4), "secs": fnum(dur, 0),
                   "drift": fnum(mean(e[-tenth:]) - mean(e[:tenth]), 4) if dur >= 300 else None,
                   "cross_p99": fnum(pct(cross, 99), 3) if cross else None,
                   "p99": fnum(pct(ae, 99), 3), "max": fnum(max(ae), 3), "rms": fnum(math.sqrt(mean([x * x for x in e])), 3),
@@ -478,23 +490,35 @@ def analyse(rig, sensor, check):
                   "acc_tilt_p99": fnum(pct([abs(x) for x in ea], 99), 3) if ea else None,
                   "frozen": _frozen(frozen_vals)}
             at = float(check["amp_tol"]) / 100.0
-            sw["pass"] = (sw["p99"] <= check["dyn_tol"] and not sw["frozen"] and
-                          not math.isnan(k_amp) and abs(k_amp - 1) <= at and
-                          (sw["drift"] is None or abs(sw["drift"]) <= check["dyn_tol"] / 2) and
-                          (sw["cross_p99"] is None or sw["cross_p99"] <= check["dyn_tol"]))
+            sw["pass"] = None if not s["judged"] else (
+                sw["p99"] <= check["dyn_tol"] and not sw["frozen"] and not math.isnan(k_amp) and
+                abs(k_amp - 1) <= at and (sw["drift"] is None or abs(sw["drift"]) <= check["dyn_tol"] / 2))
             rep["swings"].append(sw)
-        if rep["swings"]:
-            worst = max(rep["swings"], key=lambda s: s["p99"])
-            chk("Swings: angle", all(s["p99"] <= check["dyn_tol"] for s in rep["swings"]),
+        js = [x for x in rep["swings"] if x["judged"]]
+        if rep["swings"] and not js:
+            rep["notes"].append("Every swing set was faster than %g deg/s or %g deg/s2: the angle, its amplitude "
+                                "and the gyro were measured, not judged (the rig's own timing and bending would "
+                                "be part of the error)." % (JUDGE_VMAX, JUDGE_AMAX))
+        elif len(js) < len(rep["swings"]):
+            rep["notes"].append("Swing sets faster than %g deg/s or %g deg/s2 are measured, not judged."
+                                % (JUDGE_VMAX, JUDGE_AMAX))
+        if js:
+            worst = max(js, key=lambda s: s["p99"])
+            chk("Swings: angle", all(s["p99"] <= check["dyn_tol"] for s in js),
                 "worst p99 %.3f deg (A %g deg, %g deg/s)" % (worst["p99"], worst["amp"], worst["vmax"]),
-                "<= %g deg" % check["dyn_tol"], "while moving the sensor's angle must follow the axis "
-                "(its latency taken out)")
+                "<= %g deg" % check["dyn_tol"], "while moving (slow enough to judge) the sensor's angle must "
+                "follow the axis (its latency taken out)")
             at = float(check["amp_tol"])
-            wa = max(rep["swings"], key=lambda s: abs((s["gain"] or 0) - 1))
-            chk("Swings: amplitude", all(s["gain"] is not None and abs(s["gain"] - 1) <= at / 100 for s in rep["swings"]),
+            wa = max(js, key=lambda s: abs((s["gain"] or 0) - 1))
+            chk("Swings: amplitude", all(s["gain"] is not None and abs(s["gain"] - 1) <= at / 100 for s in js),
                 "worst %.4f (A %g deg)" % (wa["gain"] or 0, wa["amp"]), "1 +- %.3f" % (at / 100),
                 "the sensor's swing must be as large as the axis' (a filter that rounds the motion makes it "
                 "smaller, most at slow periods)")
+        fast = [x for x in rep["swings"] if not x["judged"]]
+        if fast:
+            wf = max(fast, key=lambda s: s["p99"])
+            measured("Fast swings: angle", "worst p99 %.3f deg (A %g deg, %g deg/s, %g deg/s2)" % (
+                wf["p99"], wf["amp"], wf["vmax"], wf["amax"]), "includes the rig's own timing and bending")
             ds = [s for s in rep["swings"] if s["drift"] is not None]
             if ds:
                 wd = max(ds, key=lambda s: abs(s["drift"]))
@@ -503,15 +527,18 @@ def analyse(rig, sensor, check):
                     "in a long swing set, the mean error of the last tenth against the first: no slow drift")
             cs = [s["cross_p99"] for s in rep["swings"] if s["cross_p99"] is not None]
             if cs:
-                chk("Swings: other angle", max(cs) <= check["dyn_tol"], "worst p99 %.3f deg" % max(cs),
-                    "<= %g deg" % check["dyn_tol"], "the angle that does not turn must stay put while the "
-                    "other swings (the mount's alignment taken out: %.4f deg per deg)" % ko)
+                measured("Other angle while swinging", "worst p99 %.3f deg (alignment %.4f deg per deg taken out)"
+                         % (max(cs), ko), "the arm may wobble sideways: the rig cannot separate that from the "
+                         "sensor's cross-coupling")
             if any(s["frozen"] for s in rep["swings"]):
                 chk("Swings: output alive", False, "the angle repeats the same value", "changes every sample",
                     "a reading that does not change while the axis moves is held or stale")
-        if gyro:
+        if gyro and not js:
+            measured("Gyro rate", "gain %.3f, correlation %.4f" % (gyro["gain"], gyro["corr"]),
+                     "only fast swings: not judged")
+        elif gyro:
             rt = float(check["rate_tol"]) / 100.0
-            gp = [s["rate_p99"] for s in rep["swings"] if s["rate_p99"] is not None]
+            gp = [s["rate_p99"] for s in js if s["rate_p99"] is not None]
             chk("Gyro rate", abs(gyro["gain"] - 1) <= rt and gyro["corr"] >= 0.98,
                 "gain %.3f, correlation %.4f, worst p99 %.2f deg/s" % (gyro["gain"], gyro["corr"], max(gp) if gp else 0),
                 "1 +- %.2f, >= 0.98" % rt, "the gyro must read the axis' speed (deg/s), wherever it sits on the arm")
@@ -554,6 +581,10 @@ def analyse(rig, sensor, check):
     rep["ok"] = all(c["result"] for c in rep["checks"])
     rep["verdict"] = ("PASS: the sensor holds its angle and its readings agree with the axis"
                       if rep["ok"] else "FAIL: see the checks marked FAIL")
+    if not rep["ok"]:
+        rep["notes"].append("The rig's own errors (the motor feedback, the arm, the time stamps) only add to "
+                            "what is measured: a PASS holds, a FAIL may be the rig. Look at the plot before "
+                            "blaming the sensor (a loose mount or a knock shows there too), and run it again.")
     rep["plot"] = _plot(rig, ser, ang_col, sign, offset, tau, gyro)
     return rep
 
@@ -704,6 +735,10 @@ def report_text(rep, rig_name, sensor_name):
          "Rig log:    %s" % rig_name, "Sensor log: %s" % sensor_name, "", rep["verdict"], ""]
     for c in rep["checks"]:
         L.append("%-28s %-5s %s   (limit %s)" % (c["name"], "PASS" if c["result"] else "FAIL", c["value"], c["limit"]))
+    if rep.get("measured"):
+        L += ["", "Measured, not judged:"]
+        for m in rep["measured"]:
+            L.append("  %-28s %s   (%s)" % (m["name"], m["value"], m["why"]))
     L += ["", "Holds (deg):", "  run  target     axis   sensor      err    noise    drift   result"]
     for h in rep["holds"]:
         L.append("  %3d  %6.2f  %7.3f  %7.3f  %+7.3f  %7.4f  %+7.4f   %s" % (
@@ -717,7 +752,8 @@ def report_text(rep, rig_name, sensor_name):
             L.append("  %3d  %6.2f  %10.1f  %7.3f  %7.3f  %9s  %9s  %5s  %14s  %12s   %s" % (
                 s["run"], s["amp"], s["vmax"], s["p99"], s["max"], d(s.get("gain"), "%.4f"),
                 d(s.get("cross_p99"), "%.3f"), d(s.get("drift"), "%+.3f"), d(s["rate_p99"], "%.2f"),
-                d(s["acc_tilt_p99"], "%.3f"), "PASS" if s["pass"] else "FAIL"))
+                d(s["acc_tilt_p99"], "%.3f"), "not judged (fast)" if s["pass"] is None else
+                "PASS" if s["pass"] else "FAIL"))
     if rep.get("long_holds"):
         L += ["", "Long holds (sensor - axis, 10-minute means, deg):"]
         for x in rep["long_holds"]:

@@ -169,7 +169,7 @@ async function command(cmd, extra) {
 }
 
 // ------------------------------------------------------------------ config and the tests
-const CHECK_KEYS = ['hold_tol', 'noise_tol', 'drift_tol', 'settle_s', 'dyn_tol', 'amp_tol', 'lat_tol', 'gain_tol', 'rate_tol'];
+const CHECK_KEYS = ['hold_tol', 'noise_tol', 'drift_tol', 'settle_s', 'dyn_tol', 'amp_tol', 'gain_tol', 'rate_tol'];
 
 function curTest() { return cfg.tests.find((t) => t.id === cfg.test) || cfg.tests[0]; }
 
@@ -350,7 +350,8 @@ function showReport(r) {
     const tr = document.createElement('tr');
     cell(tr, s.run); cell(tr, fmt(s.amp, 1)); cell(tr, fmt(s.vmax, 1)); cell(tr, fmt(s.p99, 3)); cell(tr, fmt(s.max, 3));
     cell(tr, fmt(s.gain, 4)); cell(tr, fmt(s.cross_p99, 3)); cell(tr, fmt(s.drift, 3));
-    cell(tr, fmt(s.rate_p99, 2)); cell(tr, fmt(s.acc_tilt_p99, 3)); cell(tr, s.pass ? 'PASS' : 'FAIL', s.pass ? 'pass' : 'fail');
+    cell(tr, fmt(s.rate_p99, 2)); cell(tr, fmt(s.acc_tilt_p99, 3));
+    if (s.pass === null) cell(tr, 'not judged (fast)', 'muted'); else cell(tr, s.pass ? 'PASS' : 'FAIL', s.pass ? 'pass' : 'fail');
     sb.appendChild(tr);
   }
   const lh = r.long_holds || [];
@@ -362,6 +363,13 @@ function showReport(r) {
     cell(tr, fmt(x.range, 4)); cell(tr, x.means.map((m) => fmt(m, 3)).join('  '));
     lb.appendChild(tr);
   }
+  const mb = $('measured').tBodies[0]; mb.innerHTML = '';
+  for (const m of r.measured || []) {
+    const tr = document.createElement('tr');
+    cell(tr, m.name); cell(tr, m.value); cell(tr, m.why);
+    mb.appendChild(tr);
+  }
+  $('measuredBox').hidden = !(r.measured || []).length;
   $('notes').innerHTML = '';
   for (const n of r.notes) { const li = document.createElement('li'); li.textContent = n; $('notes').appendChild(li); }
   $('info').textContent = Object.entries(r.info).map(([k, v]) => k.padEnd(24) + ' ' + v).join('\n');

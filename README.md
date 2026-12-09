@@ -28,20 +28,26 @@ how it is logged. The UI keeps several and runs the one selected. What every tes
 |---|---|---|
 | Sensor stream | >= 90 Hz, no gaps | link problems |
 | Angle scale | 1 +- 3 % | gross scale error, sensor axis not along the shaft |
-| Holds: angle (zero = the first hold) | +-0.10 deg | wrong reading, scale error |
+| Holds: angle (zero = the first hold) | +-0.10 deg (includes the motor feedback's own error) | wrong reading, scale error |
 | Holds: noise / steady (within a hold) | 0.02 deg 1 sigma / 0.05 deg | noisy, creeping output |
 | Holds: same angle again (from above, from below) | the hold limit | hysteresis, repeatability |
 | Zero after the motion | the hold limit | a zero that moves |
 | Long-term drift (holds of 30 min or more) | range of the 10-min means <= 0.05 deg | slow drift; at an angle only = scale drift |
 | Accelerometer at rest: \|a\|, its tilt vs the axis | 1 +- 0.03 g, +-0.3 deg | broken or wrong-unit accelerometer |
 | Gyro at rest | <= 0.5 deg/s | gyro offset |
-| Swings: angle (latency taken out) | p99 <= 0.5 deg | slow, filtered or accelerometer-only angle |
-| Swings: amplitude | 1 +- 2 % | a filter that rounds the motion (most at slow periods) |
-| Swings: other angle (mount alignment taken out) | p99 <= 0.5 deg | cross-coupling |
+| Swings: angle (latency taken out), slow swings only | p99 <= 0.5 deg | slow, filtered or accelerometer-only angle |
+| Swings: amplitude, slow swings only | 1 +- 2 % | a filter that rounds the motion (most at slow periods) |
 | Swings: steady over time (sets of 5 min or more) | +-0.25 deg | error growing during a long roll |
-| Latency | <= 50 ms, swing sets within 10 ms of each other | late or motion-dependent delay |
-| Gyro rate | gain 1 +- 5 %, correlation >= 0.98 | wrong gyro scale or axis |
+| Gyro rate, slow swings only | gain 1 +- 5 %, correlation >= 0.98 | wrong gyro scale or axis |
 | Acceleration rejection (the stress test) | raw accelerometer >= 1 deg and >= 3 x the sensor | a "dynamic" angle that is not |
+
+Only what the rig can prove is judged. The reference is real: the drive follows with small
+deviations and the PC's time stamps jitter by a few ms. So a swing is judged only up to 31 deg/s and
+110 deg/s2 (there the timing error stays under ~0.15 deg and the arm hardly bends); faster swings,
+the latency (it includes the serial link to the PC and the PLC's sampling) and the other angle
+while swinging (the arm may wobble sideways) are **measured, not judged** and listed apart in the
+report. The rig's errors only add to the measured error: a PASS holds, a FAIL may be the rig (look
+at the plot, run it again).
 
 ## The validation program
 
@@ -51,9 +57,9 @@ screen; the limits are per test):
 | Test | About | What it proves |
 |---|---|---|
 | Quick check | 3 min | alive, right, plausible: before every session, for every new unit |
-| Static accuracy | 13 min | 0 .. +-30 deg in 10 deg steps up and down, 60 s each, to the static grade 0.05 deg; hysteresis |
-| Ship roll | 10 min | swings shaped like a ship's roll (10 and 20 deg at 10 s, 30 deg at 8 s, 20 deg at 12 s): amplitude, latency |
-| Acceleration stress | 3 min | the rig's fastest swings (400 deg/s2): the raw accelerometer is off by degrees, the angle must not be |
+| Static accuracy | 13 min | 0 .. +-30 deg in 10 deg steps up and down, 60 s each, within 0.1 deg; hysteresis |
+| Ship roll | 10 min | swings shaped like a ship's roll (10 and 20 deg at 10 s, 30 deg at 8 s, 20 deg at 12 s): angle, amplitude, gyro |
+| Acceleration stress | 3 min | the rig's fastest swings (400 deg/s2): the raw accelerometer is off by degrees, the angle 3 x less |
 | Second axis | 6 min | the same with the sensor turned 90 deg on the arm (its other angle) |
 | Endurance roll | 1 h | 15 deg at 10 s for an hour: no growing error, no stream stop |
 | Drift at +-15 deg | 24 h | 3 h at 0, 9 h at +15, 9 h at -15, 3 h at 0, logged as 1 s averages: drift and scale drift |

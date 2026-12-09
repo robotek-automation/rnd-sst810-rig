@@ -117,9 +117,8 @@
       <label>Hold: noise, 1 sigma (deg)</label><input id="c_noise_tol" size="6">
       <label>Hold: drift within a hold; long holds: range of the 10-min means (deg)</label><input id="c_drift_tol" size="6">
       <label>Hold: seconds not judged after arriving</label><input id="c_settle_s" size="6">
-      <label>Swing: p99 error (deg)</label><input id="c_dyn_tol" size="6">
-      <label>Swing: amplitude tolerance (%)</label><input id="c_amp_tol" size="6">
-      <label>Latency limit (ms)</label><input id="c_lat_tol" size="6">
+      <label>Swing (slow ones, up to 31 deg/s and 110 deg/s&sup2;): p99 error (deg)</label><input id="c_dyn_tol" size="6">
+      <label>Swing (slow ones): amplitude tolerance (%)</label><input id="c_amp_tol" size="6">
       <label>Angle scale tolerance (%)</label><input id="c_gain_tol" size="6">
       <label>Gyro gain tolerance (%)</label><input id="c_rate_tol" size="6">
       <label>Judge the rejection of sideways acceleration</label><input type="checkbox" id="c_accel_reject">
@@ -168,6 +167,10 @@
     <table class="tbl" id="checks"><thead><tr><th>check</th><th>result</th><th>measured</th><th>limit</th></tr></thead><tbody></tbody></table>
     <canvas id="plotAngle" width="1100" height="260"></canvas>
     <canvas id="plotRate" width="1100" height="200"></canvas>
+    <div id="measuredBox" hidden>
+      <h4>Measured, not judged</h4>
+      <table class="tbl" id="measured"><thead><tr><th>what</th><th>value</th><th>why it is not judged</th></tr></thead><tbody></tbody></table>
+    </div>
     <h4>Holds</h4>
     <table class="tbl" id="holds"><thead><tr><th>run</th><th>target</th><th>axis</th><th>sensor</th><th>error</th><th>noise</th><th>drift</th><th>|a| g</th><th>gyro at rest</th><th>result</th></tr></thead><tbody></tbody></table>
     <h4>Swings</h4>
