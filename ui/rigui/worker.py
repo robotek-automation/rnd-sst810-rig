@@ -91,6 +91,7 @@ class RigLink(threading.Thread):
         self.log = None          # {"path", "fh", "writer", "rows", "end_at", "flushed"}
         self.last_board_ms = None
         self.speed = collections.deque()   # (board ms, pos) of the last 0.2 s: the shown speed
+        self.ring = collections.deque(maxlen=6000)   # (PC time, pos) of every new sample: the live figure
         self.hb = 0
         self.stop_flag = False
 
@@ -101,6 +102,12 @@ class RigLink(threading.Thread):
             lg = self.log
             s["log"] = None if lg is None else {"file": os.path.basename(lg["path"]), "rows": lg["rows"]}
             return s
+
+    def window(self, t0):
+        """Every axis sample since t0, on this PC's clock."""
+        with self.lock:
+            out = [x for x in self.ring if x[0] >= t0]
+        return out
 
     def request(self, kind, **kw):
         """Queue an action for the link thread and wait for its answer (at most 3 s)."""
@@ -239,6 +246,8 @@ class RigLink(threading.Thread):
         (b0, p0), (b1, p1) = self.speed[0], self.speed[-1]
         st["vel_pos"] = (p1 - p0) / ((b1 - b0) / 1000.0) if b1 > b0 else 0.0
         with self.lock:
+            if new and self.offset is not None:
+                self.ring.append((b / 1000.0 + self.offset, st["pos"]))
             lg = self.log
             if lg is None:
                 return

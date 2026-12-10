@@ -50,6 +50,12 @@ MACHINE_ADVICE = {
 
 
 CANDS = ("X", "-X", "Y", "-Y")     # which sensor angle follows the axis, and its sign
+GCANDS = ("gx", "-gx", "gy", "-gy", "gz", "-gz")   # which gyro turns with it
+
+
+def gyro_value(name, last):
+    v = last.get("gyro_" + name[-1]) if last else None
+    return None if v is None else (-v if name.startswith("-") else v)
 
 
 def cand_value(name, x, y):
@@ -77,6 +83,60 @@ def live_diff(rig, sen, which=None):
             "learnt": which in CANDS}
 
 
+GIDX = {"gx": 3, "gy": 4, "gz": 5}
+
+
+def _figure(sr, rr, which, gw, t0, t1, t_start, nbins=600):
+    """The live figure from every sample (sensor ~100 Hz, axis at each PLC poll), in time bins:
+    position and speed as the bin's mean, acceleration as the change of the binned speed. So the
+    curves are continuous (a little wobbly where the data is), never 5 snapshots a second."""
+    if len(sr) < 10 or len(rr) < 5 or t1 <= t0:
+        return None
+    B = max(0.1, (t1 - t0) / nbins)
+    n = int((t1 - t0) / B) + 1
+    acc = {k: [0.0] * n for k in ("pos", "vel", "ang", "gyr")}
+    cnt = {k: [0] * n for k in acc}
+
+    def add(k, t, v):
+        if v is None:
+            return
+        i = int((t - t0) / B)
+        if 0 <= i < n:
+            acc[k][i] += v
+            cnt[k][i] += 1
+    for i, (t, p) in enumerate(rr):
+        add("pos", t, p)
+        if 0 < i < len(rr) - 1:
+            (ta, pa), (tb, pb) = rr[i - 1], rr[i + 1]
+            if 0 < tb - ta < 0.5:
+                add("vel", t, (pb - pa) / (tb - ta))
+    gi = GIDX.get(gw[-2:]) if gw else None
+    gs = -1.0 if gw and gw.startswith("-") else 1.0
+    for x in sr:
+        add("ang", x[0], cand_value(which, x[1], x[2]))
+        if gi is not None and x[gi] is not None:
+            add("gyr", x[0], gs * x[gi])
+    m = {k: [acc[k][i] / cnt[k][i] if cnt[k][i] else None for i in range(n)] for k in acc}
+
+    def deriv(v):
+        out = [None] * n
+        for i in range(1, n - 1):
+            if v[i - 1] is not None and v[i + 1] is not None:
+                out[i] = (v[i + 1] - v[i - 1]) / (2 * B)
+        return out
+    aa, sa = deriv(m["vel"]), deriv(m["gyr"])
+    r = lambda v, k: None if v is None else round(v, k)  # noqa: E731
+    dif = lambda a, b, k: None if a is None or b is None else round(b - a, k)  # noqa: E731
+    return {"t": [round(t0 + (i + 0.5) * B - t_start, 2) for i in range(n)],
+            "axis": [r(v, 4) for v in m["pos"]], "sensor": [r(v, 4) for v in m["ang"]],
+            "diff": [dif(a, b, 4) for a, b in zip(m["pos"], m["ang"])],
+            "vel": [r(v, 3) for v in m["vel"]], "gyro": [r(v, 3) for v in m["gyr"]],
+            "dvel": [dif(a, b, 3) for a, b in zip(m["vel"], m["gyr"])],
+            "acc": [r(v, 1) for v in aa], "sacc": [r(v, 1) for v in sa],
+            "dacc": [dif(a, b, 1) for a, b in zip(aa, sa)],
+            "sacc_from": "the gyro's change (live); the result uses the accelerometer"}
+
+
 class Runner(threading.Thread):
     def __init__(self, config, rig, sensor, analyse):
         super().__init__(daemon=True)
@@ -99,7 +159,8 @@ class Runner(threading.Thread):
         self.find_note = ""
         self.events = collections.deque(maxlen=60)   # what happened, newest last, for the page
         self.which = config.get()["sensor"].get("angle") or None   # the sensor angle that follows the axis
-        self.hist = collections.deque(maxlen=300)   # (pos, x, y) of the last minute, to learn it
+        self.hist = collections.deque(maxlen=300)   # (pos, x, y, speed, last) of the last minute, to learn them
+        self.gwhich = config.get()["sensor"].get("gyro") or None     # the gyro that turns with the axis
 
     # ---- from the HTTP threads
     def status(self, rig, sen):
@@ -219,13 +280,14 @@ class Runner(threading.Thread):
         last = sen.get("last") if sen.get("connected") else None
         if not rig.get("connected") or not last or last.get("angle_x") is None:
             return
-        self.hist.append((rig["pos"], last["angle_x"], last.get("angle_y")))
+        self.hist.append((rig["pos"], last["angle_x"], last.get("angle_y"), rig.get("vel_pos"), dict(last)))
         ps = [h[0] for h in self.hist]
         if len(ps) < 20 or max(ps) - min(ps) < 2.0:
             return
+        self._learn_gyro()
         sd = {}
         for n in CANDS:
-            d = [cand_value(n, x, y) - p for p, x, y in self.hist if cand_value(n, x, y) is not None]
+            d = [cand_value(n, x, y) - p for p, x, y, _, _ in self.hist if cand_value(n, x, y) is not None]
             if len(d) > 10:
                 m = sum(d) / len(d)
                 sd[n] = math.sqrt(sum((v - m) ** 2 for v in d) / len(d))
@@ -238,6 +300,26 @@ class Runner(threading.Thread):
                 self.which = best
             self.config.update({"sensor": {"angle": best}})
             self._event("info", "the inclinometer's %s angle follows the axis" % best)
+
+    def _learn_gyro(self):
+        mv = [(v, lst) for _, _, _, v, lst in self.hist if v is not None and abs(v) > 1.0]
+        if len(mv) < 15:
+            return
+        sd = {}
+        for n in GCANDS:
+            d = [gyro_value(n, lst) - v for v, lst in mv if gyro_value(n, lst) is not None]
+            if len(d) > 10:
+                m = sum(d) / len(d)
+                sd[n] = math.sqrt(sum((x - m) ** 2 for x in d) / len(d))
+        if not sd:
+            return
+        best = min(sd, key=sd.get)
+        rest = sorted(v for k, v in sd.items() if k != best)
+        if best != self.gwhich and (not rest or sd[best] < 0.3 * rest[0]):
+            with self.lock:
+                self.gwhich = best
+            self.config.update({"sensor": {"gyro": best}})
+            self._event("info", "the sensor's %s gyro turns with the axis" % best)
 
     # ---- finding the sensor
     def _find_sensor(self, now, sen):
@@ -387,8 +469,7 @@ class Runner(threading.Thread):
         self._event("info", "%s started (%s), about %.0f min" % (test["name"], stamp, test.get("minutes") or 0))
         self.w = {"lost": None, "plc_lost": None, "seq": 1, "why": "", "pos": rig["pos"], "pos_t": time.time(),
                   "lag": None, "act": None, "act_t": time.time(), "d0": None, "off": None,
-                  "t0": time.time(), "check": test["check"], "segs": collections.OrderedDict(),
-                  "trace": collections.deque()}
+                  "t0": time.time(), "check": test["check"], "segs": collections.OrderedDict()}
         return {"ok": True}
 
     # ---- watching the test
@@ -512,10 +593,6 @@ class Runner(threading.Thread):
             return
         x, y, pos = last["angle_x"], last.get("angle_y"), rig["pos"]
         with self.lock:          # the page reads these (status -> _live_test) under the same lock
-            tr = w["trace"]
-            tr.append((round(now - w["t0"], 2), round(pos, 4), x, y))
-            while tr and tr[0][0] < tr[-1][0] - TRACE_S:
-                tr.popleft()
             act, run = rig["act"], rig["run"]
             if act == 2 and now - w["act_t"] >= float(w["check"].get("settle_s", 5)):
                 kind, tgt = "hold", rig["target"]
@@ -550,12 +627,15 @@ class Runner(threading.Thread):
         if not w or "segs" not in w:
             return None
         ck = w["check"]
-        tr = list(w["trace"])
+        t_now = time.time()
+        t0 = max(w["t0"], t_now - TRACE_S)
+        sr = self.sensor.window(t0)
+        rr = self.rig.window(t0)
         which = self.which
         if which not in CANDS:          # not learnt yet: the one closest to the axis now
-            if not tr:
+            if not sr or not rr:
                 return None
-            p, x, y = tr[-1][1], tr[-1][2], tr[-1][3]
+            p, x, y = rr[-1][1], sr[-1][1], sr[-1][2]
             which = min((n for n in CANDS if cand_value(n, x, y) is not None),
                         key=lambda n: abs(cand_value(n, x, y) - p))
         d0 = self._first_hold(which)
@@ -577,13 +657,8 @@ class Runner(threading.Thread):
                 r.update(eps=round(max(abs(c["hi"] - base), abs(c["lo"] - base)), 4),
                          limit=ck.get("dyn_tol"), ok=None)
             rows.append(r)
-        step = max(1, len(tr) // TRACE_MAX)
-        tr = tr[::step]
-        sv = [cand_value(which, x, y) for _, _, x, y in tr]
-        return {"rows": rows, "zero": None if d0 is None else round(d0, 4), "which": which,
-                "trace": {"t": [p[0] for p in tr], "axis": [p[1] for p in tr],
-                          "sensor": [None if v is None else round(v, 4) for v in sv],
-                          "diff": [None if v is None else round(v - p[1], 4) for v, p in zip(sv, tr)]}}
+        return {"rows": rows, "zero": None if d0 is None else round(d0, 4), "which": which, "gyro": self.gwhich,
+                "trace": _figure(sr, rr, which, self.gwhich, t0, t_now, w["t0"])}
 
     @staticmethod
     def _now_text(rig, info):

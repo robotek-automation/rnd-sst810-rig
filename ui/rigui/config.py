@@ -24,6 +24,11 @@ CHECK = {
     "rate_tol": 5.0,         # %: gyro gain against the axis speed
     "gain_tol": 3.0,         # %: angle gain against the axis
     "accel_reject": False,   # judge the rejection of sideways acceleration (the stress test)
+    "int_tol": 1.0,          # %: integrated gyro vs the encoder (and vs its own angle), per motion
+    "int_abs": 0.05,         # deg: plus this, per motion
+    "lag_tol_ms": 20.0,      # ms: the angle behind its own gyro (the filter's delay; exact)
+    "lever_m": 0.0,          # m: shaft to sensor, measured; 0 = not known (r is then only fitted)
+    "lever_tol": 15.0,       # %: the fitted r against the measured one
 }
 
 

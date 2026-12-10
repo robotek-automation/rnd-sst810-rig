@@ -39,7 +39,7 @@
   </div>
   <div id="errBox" class="errbox" hidden></div>
   <div id="liveTest" hidden>
-    <canvas id="plotLive" width="1100" height="240"></canvas>
+    <div class="figure" id="liveFig"></div>
     <table class="tbl" id="liveTbl"><thead><tr><th>#</th><th>what</th><th>&epsilon; (deg)</th><th>noise &sigma; (deg)</th><th>limit</th><th></th></tr></thead><tbody></tbody></table>
     <p class="hint">Live, 5 times a second: &epsilon; = sensor &minus; axis, against the first hold
       (<span id="liveZero">-</span> deg). For a swing set, the largest &epsilon; seen. PASS/FAIL comes
@@ -56,8 +56,7 @@
 <section class="card" id="resCard" hidden>
   <h2 id="verdict"></h2>
   <table class="tbl" id="checks"><thead><tr><th>check</th><th>result</th><th>measured</th><th>limit</th></tr></thead><tbody></tbody></table>
-  <canvas id="plotAngle" width="1100" height="260"></canvas>
-  <canvas id="plotRate" width="1100" height="200"></canvas>
+  <div class="figure" id="resFig"></div>
   <details>
     <summary>Details</summary>
     <div id="measuredBox" hidden>
@@ -125,6 +124,11 @@
         <label>Angle scale tolerance (%)</label><input id="c_gain_tol" size="6">
         <label>Gyro gain tolerance (%)</label><input id="c_rate_tol" size="6">
         <label>Judge the rejection of sideways acceleration</label><input type="checkbox" id="c_accel_reject">
+        <label>Gyro integral per motion: tolerance (%)</label><input id="c_int_tol" size="6">
+        <label>Gyro integral per motion: plus (deg)</label><input id="c_int_abs" size="6">
+        <label>Filter lag: angle behind its own gyro (ms)</label><input id="c_lag_tol_ms" size="6">
+        <label>Lever arm: shaft to sensor, measured (m; 0 = not known)</label><input id="c_lever_m" size="6">
+        <label>Lever arm: fitted vs measured (%)</label><input id="c_lever_tol" size="6">
       </div>
     </details>
     <div class="row">

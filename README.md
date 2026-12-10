@@ -40,6 +40,15 @@ how it is logged. The UI keeps several and runs the one selected. What every tes
 | Swings: steady over time (sets of 5 min or more) | +-0.25 deg | error growing during a long roll |
 | Gyro rate, slow swings only | gain 1 +- 5 %, correlation >= 0.98 | wrong gyro scale or axis |
 | Acceleration rejection (the stress test) | raw accelerometer >= 1 deg and >= 3 x the sensor | a "dynamic" angle that is not |
+| Gyro adds up: the gyro integrated over each move = the axis' change | +-(1 % + 0.05 deg) | a gyro that misses or adds rotation (scale, clipping, dropped samples) |
+| Angle vs its own gyro: the sensor's angle change = its own gyro, integrated | +-(1 % + 0.05 deg) | angle and gyro that disagree (a filter that pulls the angle away) |
+| Filter lag: the sensor's angle behind its own gyro (same frames, exact) | <= 20 ms | a Kalman filter that delays the angle |
+| Accelerometer follows the motion: its sideways reading vs r x alpha of the arm | correlation >= 0.9 (r within 15 % of the lever arm, if entered) | an accelerometer that does not see the motion, or a wrong axis |
+
+The motion checks compare whole moves, rest to rest, so the PC's time stamps do not enter: the
+integral of the gyro over a move must equal the angle the axis turned, whatever the timing. The
+delays of the gyro and the accelerometer against the axis are measured and listed, not judged
+(they include the serial link and the PLC's sampling).
 
 Only what the rig can prove is judged. The reference is real: the drive follows with small
 deviations and the PC's time stamps jitter by a few ms. So a swing is judged only up to 31 deg/s and
@@ -93,9 +102,16 @@ Then everything is on the **SST810 Rig** screen, and automatic:
   turn), switches the rig on, enables the axis, waits for it to stand still and runs the test; a
   set runs its tests one after the other. **No reference is needed**: the comparison takes its zero
   from the first hold, so where the drive's zero lies does not matter.
-- While it runs: what it does now, a live plot (axis, inclinometer, difference) and a live table,
-  one row per hold and swing set with its error against the first hold. Those are seen 5 times a
-  second; PASS/FAIL comes from the full 100 Hz logs when the test ends.
+- While it runs: what it does now, a live figure and a live table, one row per hold and swing set
+  with its error against the first hold. Those are seen 5 times a second; PASS/FAIL comes from the
+  full 100 Hz logs when the test ends.
+- The figure has three panes: **position** (deg), **speed** (deg/s) and **acceleration** (deg/s2),
+  each with the axis, the sensor and their difference (right scale): 9 curves. The buttons Pos,
+  Vel, Acc and All show one pane or all; the boxes switch single curves (kept for next time). The
+  sensor's speed is its gyro; its acceleration is the gyro's change live, and the accelerometer's
+  sideways reading (r x alpha, r fitted) in the result. The curves are averaged over short time
+  bins, not single samples, so speed and acceleration are continuous even when the motion is
+  wobbly.
 - It stops by itself, and says why, when: the axis does not move, the axis does not follow its
   command (more than 1.5 deg behind), the sensor does not follow the axis at rest (more than 3 deg
   away: loose), the sensor stream is lost for 2 s, the PLC link is lost for 10 s, the drive loses

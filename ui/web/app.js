@@ -156,13 +156,7 @@ function paintLiveTest(lt, busy) {
     else cell(tr, r.ok ? 'ok' : 'over', r.ok ? 'pass' : 'fail');
     tb.appendChild(tr);
   }
-  const t = lt.trace;
-  if (t && t.t.length > 1) {
-    chart($('plotLive'), t.t, [
-      {y: t.axis, color: '#e6edf3', label: 'axis (deg)'},
-      {y: t.sensor, color: '#4aa3ff', label: 'inclinometer (deg)'},
-    ], {y: t.diff, color: '#ff6b5b', label: 'difference (deg, right scale)'});
-  }
+  if (lt.trace && lt.trace.t.length > 1) liveFig.draw(lt.trace);
 }
 
 // ------------------------------------------------------------------ start / stop
@@ -196,7 +190,8 @@ $('testSel').addEventListener('change', () => {
 });
 
 // ------------------------------------------------------------------ config and the test editor
-const CHECK_KEYS = ['hold_tol', 'noise_tol', 'drift_tol', 'settle_s', 'dyn_tol', 'amp_tol', 'gain_tol', 'rate_tol'];
+const CHECK_KEYS = ['hold_tol', 'noise_tol', 'drift_tol', 'settle_s', 'dyn_tol', 'amp_tol', 'gain_tol', 'rate_tol',
+  'int_tol', 'int_abs', 'lag_tol_ms', 'lever_m', 'lever_tol'];
 let editId = null;
 
 function fillConfig(c) {
@@ -369,17 +364,86 @@ function showReport(r) {
   for (const n of r.notes) { const li = document.createElement('li'); li.textContent = n; $('notes').appendChild(li); }
   $('info').textContent = Object.entries(r.info).map(([k, v]) => k.padEnd(24) + ' ' + v).join('\n');
   $('saved').textContent = r.saved || '';
-  if (r.plot) {
-    chart($('plotAngle'), r.plot.t, [
-      {y: r.plot.axis, color: '#e6edf3', label: 'axis (deg)'},
-      {y: r.plot.sensor, color: '#4aa3ff', label: 'sensor (deg)'},
-    ], {y: r.plot.err, color: '#ff6b5b', label: 'error (deg, right scale)'});
-    chart($('plotRate'), r.plot.t, [
-      {y: r.plot.vel, color: '#e6edf3', label: 'axis speed (deg/s)'},
-      {y: r.plot.gyro, color: '#4aa3ff', label: 'gyro (deg/s)'},
-    ]);
-  }
+  if (r.plot) resFig.draw(Object.assign({}, r.plot, {diff: r.plot.err}));
 }
+
+// ------------------------------------------------------------------ the figure: position, speed, acceleration
+// Three panes, each the axis (encoder), the sensor and their difference (right scale). Pos / Vel /
+// Acc / All pick a pane; each of the nine curves can be switched on or off. One choice for the
+// live figure and the result's, kept in this browser.
+const PANES = [
+  {id: 'pos', name: 'Pos', unit: 'deg', keys: [['axis', 'axis'], ['sensor', 'sensor'], ['diff', 'difference']]},
+  {id: 'vel', name: 'Vel', unit: 'deg/s', keys: [['vel', 'axis'], ['gyro', 'sensor (gyro)'], ['dvel', 'difference']]},
+  {id: 'acc', name: 'Acc', unit: 'deg/s\u00b2', keys: [['acc', 'axis'], ['sacc', 'sensor'], ['dacc', 'difference']]},
+];
+const COLORS = ['#e6edf3', '#4aa3ff', '#ff6b5b'];
+let show = (() => {
+  try { const v = JSON.parse(localStorage.getItem('rigShow')); if (v && typeof v === 'object') return v; } catch (e) { /* default */ }
+  const o = {}; PANES.forEach((p) => p.keys.forEach(([k]) => { o[k] = true; })); return o;
+})();
+const figures = [];
+
+function setShow(fn) {
+  PANES.forEach((p) => p.keys.forEach(([k]) => { show[k] = fn(p, k); }));
+  localStorage.setItem('rigShow', JSON.stringify(show));
+  figures.forEach((f) => f.redraw());
+}
+
+function makeFigure(el) {
+  const bar = document.createElement('div');
+  bar.className = 'figbar';
+  const btn = (text, fn) => { const b = document.createElement('button'); b.textContent = text; b.onclick = fn; bar.appendChild(b); };
+  PANES.forEach((p) => btn(p.name, () => setShow((q) => q.id === p.id)));
+  btn('All', () => setShow(() => true));
+  const boxes = {};
+  PANES.forEach((p) => {
+    const g = document.createElement('span');
+    g.className = 'figgroup';
+    g.appendChild(document.createTextNode(p.name + ':'));
+    p.keys.forEach(([k, label], i) => {
+      const l = document.createElement('label');
+      const c = document.createElement('input');
+      c.type = 'checkbox';
+      c.onchange = () => { show[k] = c.checked; localStorage.setItem('rigShow', JSON.stringify(show)); figures.forEach((f) => f.redraw()); };
+      boxes[k] = c;
+      const sw = document.createElement('i'); sw.style.background = COLORS[i];
+      l.appendChild(c); l.appendChild(sw); l.appendChild(document.createTextNode(label));
+      g.appendChild(l);
+    });
+    bar.appendChild(g);
+  });
+  el.appendChild(bar);
+  const cvs = {};
+  PANES.forEach((p) => {
+    const c = document.createElement('canvas'); c.width = 1100; c.height = 200; el.appendChild(c); cvs[p.id] = c;
+  });
+  const note = document.createElement('p'); note.className = 'hint'; el.appendChild(note);
+  let data = null;
+  const f = {
+    draw(d) { data = d; f.redraw(); },
+    redraw() {
+      PANES.forEach((p) => p.keys.forEach(([k]) => { boxes[k].checked = !!show[k]; }));
+      if (!data) return;
+      PANES.forEach((p) => {
+        const [a, s, d] = p.keys.map(([k]) => k);
+        const on = p.keys.some(([k]) => show[k]);
+        cvs[p.id].hidden = !on;
+        if (!on) return;
+        const left = [];
+        if (show[a]) left.push({y: data[a] || [], color: COLORS[0], label: 'axis (' + p.unit + ')'});
+        if (show[s]) left.push({y: data[s] || [], color: COLORS[1], label: p.keys[1][1] + ' (' + p.unit + ')'});
+        const right = show[d] ? {y: data[d] || [], color: COLORS[2], label: 'difference (' + p.unit + ', right scale)'} : null;
+        chart(cvs[p.id], data.t, left, right);
+      });
+      note.textContent = data.sacc_from ? 'Sensor acceleration: ' + data.sacc_from + '.' : '';
+    },
+  };
+  figures.push(f);
+  f.redraw();
+  return f;
+}
+const liveFig = makeFigure($('liveFig'));
+const resFig = makeFigure($('resFig'));
 
 // a small line chart: lines on the left scale, an optional one on the right scale
 function chart(cv, xs, lines, right) {

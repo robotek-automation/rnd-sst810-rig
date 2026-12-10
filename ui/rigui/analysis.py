@@ -576,6 +576,12 @@ def analyse(rig, sensor, check):
     else:
         rep["notes"].append("No swings in the rig log: only the static checks ran.")
 
+    # ---- do the rate and the acceleration add up? (every rest-to-rest motion, moves and swings)
+    acc_fit = None
+    if not avg:
+        acc_fit = _motion_checks(rig, ser, ang_col, sign, holds, swings, alpha if swings else _alpha(rig),
+                                 acc_tilt, check, chk, measured, rep)
+
     rep["info"]["holds"] = len(rep["holds"])
     rep["info"]["swings"] = len(rep["swings"])
     rep["ok"] = all(c["result"] for c in rep["checks"])
@@ -585,8 +591,224 @@ def analyse(rig, sensor, check):
         rep["notes"].append("The rig's own errors (the motor feedback, the arm, the time stamps) only add to "
                             "what is measured: a PASS holds, a FAIL may be the rig. Look at the plot before "
                             "blaming the sensor (a loose mount or a knock shows there too), and run it again.")
-    rep["plot"] = _plot(rig, ser, ang_col, sign, offset, tau, gyro)
+    rep["plot"] = _plot(rig, ser, ang_col, sign, offset, tau, gyro, acc_fit)
     return rep
+
+
+def _best_lag(cost, lo=-0.3, hi=0.5):
+    """The shift (s) with the lowest cost: 5 ms steps over lo .. hi, then 1 ms around the best."""
+    grid = [lo + i * 0.005 for i in range(int(round((hi - lo) / 0.005)) + 1)]
+    best = min(grid, key=cost)
+    if math.isinf(cost(best)):
+        return None
+    return min([best + i * 0.001 for i in range(-5, 6)], key=cost)
+
+
+def _strokes(rig):
+    """Every rest-to-rest motion of the axis: each move between holds and each stroke of a swing
+    (the PLC stops the axis for a moment at every end). [(row at rest before, row at rest after)].
+    Both ends stand still, so neither the time stamps nor any latency enter what is compared."""
+    moving = [abs(r["vel"]) > 0.5 and r["act"] in (1, 3) for r in rig]
+    out, i, n = [], 0, len(rig)
+    while i < n:
+        if not moving[i]:
+            i += 1
+            continue
+        j = i
+        while j < n and moving[j]:
+            j += 1
+        if i > 0 and j < n:
+            a, b = rig[i - 1], rig[j]
+            if b["t"] - a["t"] < 120 and abs(b["pos"] - a["pos"]) >= 1.0:
+                out.append((a, b))
+        i = j
+    return out
+
+
+def _integral(series, t0, t1):
+    """The integral of a sensor column over [t0, t1] (trapezoids over its own samples), None when
+    the data has a gap there."""
+    t, v = series.t, series.v
+    i0, i1 = bisect.bisect_right(t, t0), bisect.bisect_left(t, t1)
+    a0, a1 = series.at(t0), series.at(t1)
+    if a0 is None or a1 is None:
+        return None
+    pts = [(t0, a0)] + list(zip(t[i0:i1], v[i0:i1])) + [(t1, a1)]
+    total = 0.0
+    for (ta, va), (tb, vb) in zip(pts, pts[1:]):
+        if tb - ta > series.gap:
+            return None
+        total += (va + vb) * (tb - ta) / 2.0
+    return total
+
+
+def _motion_checks(rig, ser, ang_col, sign, holds, swings, alpha, acc_tilt, check, chk, measured, rep):
+    """Do the sensor's rate and acceleration add up?
+
+      Gyro adds up        over every rest-to-rest motion, the integral of the gyro equals the
+                          encoder's angle change (scale and bias show here, timing does not)
+      Angle vs its gyro   the sensor's own angle changes by its own integrated gyro (its fusion
+                          is consistent)
+      Filter lag          how far its angle runs behind its own gyro: both come in the same frame,
+                          so this PC's time stamps cancel and the lag is exact
+      Accelerometer       its sideways reading follows r * alpha of the arm (r: fitted, or the
+                          measured lever arm if one is set)
+    The delays of the gyro and the accelerometer against the encoder are measured, not judged:
+    they include the serial link to this PC and the PLC's sampling."""
+    strokes = _strokes(rig)
+    if len(strokes) < 2:
+        return None
+    tol_rel, tol_abs = float(check["int_tol"]) / 100.0, float(check["int_abs"])
+    rest = [r for s in holds for r in s["rows"] if r["t"] >= s["rows"][0]["t"] + float(check["settle_s"])]
+
+    # which gyro turns with the axis, which way, its bias at rest (fitted on the integrals: timing-free)
+    best = None
+    for c in ("gyro_x", "gyro_y", "gyro_z"):
+        if not ser[c]:
+            continue
+        bv = [v for v in (ser[c].at(r["t"]) for r in rest[::5]) if v is not None]
+        bias = mean(bv) if bv else 0.0
+        xs, ys = [], []
+        for a, b in strokes:
+            i = _integral(ser[c], a["t"], b["t"])
+            if i is not None:
+                xs.append(b["pos"] - a["pos"])
+                ys.append(i - bias * (b["t"] - a["t"]))
+        k, _, rr = linreg(xs, ys)
+        if not math.isnan(k) and (best is None or abs(rr) > abs(best[2])):
+            best = (c, k, rr, bias)
+    if best is None:
+        chk("Gyro adds up", False, "no gyro values in the sensor log", "",
+            "switch on the motion values in the Monitor (Set up sensor)")
+        return None
+    gc, k, _, bias = best
+    gs = 1.0 if k > 0 else -1.0
+    gser = ser[gc]
+    moving = [r for r in rig if abs(r["vel"]) > 0.5 and r["act"] in (1, 3)]
+    sub = moving[::max(1, len(moving) // 3000)]
+
+    def g_at(t):
+        v = gser.at(t)
+        return None if v is None else gs * (v - bias)
+
+    # the gyro's delay against the encoder (measured: includes the link)
+    def gcost(lag):
+        d = [g - r["vel"] for r in sub for g in (g_at(r["t"] + lag),) if g is not None]
+        return std(d) if len(d) > 20 else float("inf")
+    glag = _best_lag(gcost) or 0.0
+    rep["info"]["gyro_axis"] = ("" if gs > 0 else "-") + gc
+    rep["info"]["gyro_bias_dps"] = fnum(bias, 4)
+    measured("Gyro delay vs the encoder", "%.0f ms" % (glag * 1000),
+             "includes the serial link to this PC and the PLC's sampling, not the sensor alone")
+
+    # 1. the gyro's integral against the encoder, every rest-to-rest motion
+    errs = []
+    for a, b in strokes:
+        i = _integral(gser, a["t"] + glag, b["t"] + glag)
+        if i is None:
+            continue
+        d = b["pos"] - a["pos"]
+        e = gs * (i - bias * (b["t"] - a["t"])) - d
+        errs.append({"d": d, "e": e, "over": abs(e) - (tol_rel * abs(d) + tol_abs)})
+    if errs:
+        w = max(errs, key=lambda x: x["over"])
+        scale = sum(abs(x["d"] + x["e"]) for x in errs) / sum(abs(x["d"]) for x in errs)
+        rep["info"]["gyro_integral_scale"] = fnum(scale, 4)
+        chk("Gyro adds up", all(x["over"] <= 0 for x in errs),
+            "worst %+.3f deg on a %+.1f deg motion; scale %.4f over %d motions" % (w["e"], w["d"], scale, len(errs)),
+            "+-(%g %% + %g deg)" % (tol_rel * 100, tol_abs),
+            "from standstill to standstill the integrated gyro must give the encoder's angle change: a scale "
+            "or bias error adds up here, timing does not")
+
+    # 2. the filter lag: the angle against its own gyro (same frames: exact)
+    aser = ser[ang_col]
+
+    def rate_at(t):        # the angle's own rate, over +-20 ms of its own samples
+        a0, a1 = aser.at(t - 0.02), aser.at(t + 0.02)
+        return None if a0 is None or a1 is None else sign * (a1 - a0) / 0.04
+
+    def fcost(lag):
+        d = [ra - g for r in sub for g in (g_at(r["t"] + glag),) if g is not None
+             for ra in (rate_at(r["t"] + glag + lag),) if ra is not None]
+        return std(d) if len(d) > 20 else float("inf")
+    flag = _best_lag(fcost, -0.1, 0.4)
+    if flag is not None:
+        rep["info"]["filter_lag_ms"] = fnum(flag * 1000, 1)
+        lt = float(check["lag_tol_ms"])
+        chk("Filter lag", abs(flag) * 1000 <= lt, "angle %.0f ms behind its own gyro" % (flag * 1000),
+            "<= %g ms" % lt, "the angle and the gyro come in the same frame, so this is the sensor's own delay "
+            "(its filter), exact: a stabilizer acting on the angle acts this much late")
+        # 3. the angle's change against its own integrated gyro
+        errs2 = []
+        for a, b in strokes:
+            i = _integral(gser, a["t"] + glag, b["t"] + glag)
+            a0, a1 = aser.at(a["t"] + glag + flag), aser.at(b["t"] + glag + flag)
+            if i is None or a0 is None or a1 is None:
+                continue
+            d = sign * (a1 - a0)
+            e = gs * (i - bias * (b["t"] - a["t"])) - d
+            errs2.append({"d": d, "e": e, "over": abs(e) - (tol_rel * abs(d) + tol_abs)})
+        if errs2:
+            w = max(errs2, key=lambda x: x["over"])
+            chk("Angle vs its own gyro", all(x["over"] <= 0 for x in errs2),
+                "worst %+.3f deg on a %+.1f deg motion (%d motions)" % (w["e"], w["d"], len(errs2)),
+                "+-(%g %% + %g deg)" % (tol_rel * 100, tol_abs),
+                "the sensor's angle must change by what its own gyro integrates to: its fusion filter is "
+                "consistent (it does not trade the gyro away for the accelerometer while moving)")
+
+    # 4. the accelerometer: its sideways reading follows r * alpha (needs swings that accelerate)
+    if not (acc_tilt and swings and alpha):
+        return None
+    srows = [r for s in swings for r in s["rows"] if r["t"] in alpha]
+    srows = srows[::max(1, len(srows) // 4000)]
+
+    def acc_pairs(lag):
+        out = []
+        for r in srows:
+            a = acc_tilt["at"](r["t"] + lag)
+            if a is not None:
+                out.append((math.radians(alpha[r["t"]]), math.radians(a - acc_tilt["offset"] - r["pos"]) * G))
+        return out
+
+    def acost(lag):
+        pr = acc_pairs(lag)
+        if len(pr) < 30:
+            return float("inf")
+        return -abs(linreg([x for x, _ in pr], [y for _, y in pr])[2])
+    alag = _best_lag(acost, -0.1, 0.4)
+    if alag is None:
+        return None
+    pr = acc_pairs(alag)
+    r_fit, _, rr = linreg([x for x, _ in pr], [y for _, y in pr])
+    amax = max(abs(x) for x, _ in pr)
+    seen = max(abs(y) for _, y in pr)
+    rep["info"]["acc_delay_ms"] = fnum(alag * 1000, 0)
+    rep["info"]["lever_arm_m"] = fnum(abs(r_fit), 3)
+    rep["info"]["lever_arm_corr"] = fnum(abs(rr), 3)
+    measured("Accelerometer delay vs the encoder", "%.0f ms" % (alag * 1000),
+             "includes the serial link to this PC and the PLC's sampling, not the sensor alone")
+    if seen < 0.1:      # m/s2: under ~0.01 g the swings did not push it enough to say
+        rep["notes"].append("The swings pushed the accelerometer sideways by at most %.3f m/s2: too little to "
+                            "judge whether it follows the motion (faster accelerations show it)." % seen)
+        return None
+    lm = float(check.get("lever_m") or 0)
+    ok = abs(rr) >= 0.9
+    lim = "correlation >= 0.9"
+    val = "r = %.3f m fitted, correlation %.3f" % (abs(r_fit), abs(rr))
+    if lm > 0:
+        ltol = float(check["lever_tol"]) / 100.0
+        ok = ok and abs(abs(r_fit) - lm) <= ltol * lm
+        lim += ", r = %g m +- %g %%" % (lm, ltol * 100)
+    chk("Accelerometer follows the motion", ok, val, lim,
+        "on the arm the accelerometer is pushed sideways by r x the angular acceleration: its reading must "
+        "follow that, swiftly and in step (r is the distance from the shaft to the sensor)")
+    wmax = max(abs(r["vel"]) for s in swings for r in s["rows"])
+    cen = abs(r_fit) * math.radians(wmax) ** 2
+    if cen < 0.1:
+        rep["notes"].append("The pull toward the shaft (r x omega^2) was at most %.3f m/s2 here: too small to "
+                            "check on this rig." % cen)
+    return {"r": abs(r_fit) if r_fit == r_fit else 0.0, "lag": alag, "at": acc_tilt["at"],
+            "offset": acc_tilt["offset"], "alpha": alpha}
 
 
 def _latency(series, sign, rows):
@@ -711,10 +933,31 @@ def _alpha(rig):
     return out
 
 
-def _plot(rig, ser, ang_col, sign, offset, tau, gyro, n=1500):
+def _plot(rig, ser, ang_col, sign, offset, tau, gyro, acc_fit=None, n=1500):
     step = max(1, len(rig) // n)
     t0 = rig[0]["t"]
-    p = {"t": [], "axis": [], "sensor": [], "err": [], "vel": [], "gyro": [], "act": []}
+    p = {"t": [], "axis": [], "sensor": [], "err": [], "vel": [], "gyro": [], "dvel": [],
+         "acc": [], "sacc": [], "dacc": [], "act": [], "sacc_from": ""}
+    alpha = acc_fit["alpha"] if acc_fit else _alpha(rig)
+    if acc_fit and acc_fit["r"] > 0.005:
+        p["sacc_from"] = "accelerometer sideways / r (r = %.3f m)" % acc_fit["r"]
+    elif gyro:
+        p["sacc_from"] = "the gyro's change"
+
+    def sensor_acc(t):
+        if acc_fit and acc_fit["r"] > 0.005:
+            a = acc_fit["at"](t + acc_fit["lag"])
+            if a is None:
+                return None
+            # the tilt the sideways push shows (deg), back to the push (m/s2), then / r: deg/s2
+            pos_t = _pos_at(rig, t)
+            if pos_t is None:
+                return None
+            return math.degrees(math.radians(a - acc_fit["offset"] - pos_t) * G / acc_fit["r"])
+        if gyro:
+            g0, g1 = gyro["at"](t + gyro["lag"] - 0.02), gyro["at"](t + gyro["lag"] + 0.02)
+            return None if g0 is None or g1 is None else gyro["sign"] * (g1 - g0) / 0.04
+        return None
     for r in rig[::step]:
         v = ser[ang_col].at(r["t"] + tau)
         p["t"].append(round(r["t"] - t0, 3))
@@ -724,8 +967,29 @@ def _plot(rig, ser, ang_col, sign, offset, tau, gyro, n=1500):
         p["vel"].append(round(r["vel"], 3))
         g = gyro["at"](r["t"] + gyro["lag"]) if gyro else None
         p["gyro"].append(None if g is None else round(gyro["sign"] * g, 3))
+        p["dvel"].append(None if g is None else round(gyro["sign"] * g - r["vel"], 3))
+        al = alpha.get(r["t"])
+        sa = sensor_acc(r["t"])
+        p["acc"].append(None if al is None else round(al, 2))
+        p["sacc"].append(None if sa is None else round(sa, 2))
+        p["dacc"].append(None if al is None or sa is None else round(sa - al, 2))
         p["act"].append(r["act"])
     return p
+
+
+def _pos_at(rig, t, _cache={}):
+    """The axis position at time t (linear between the rig's samples)."""
+    key = id(rig)
+    if _cache.get("key") != key:
+        _cache.clear()
+        _cache.update(key=key, ts=[r["t"] for r in rig])
+    ts = _cache["ts"]
+    i = bisect.bisect_left(ts, t)
+    if i <= 0 or i >= len(ts):
+        return None
+    a, b = rig[i - 1], rig[i]
+    k = (t - a["t"]) / (b["t"] - a["t"]) if b["t"] > a["t"] else 0.0
+    return a["pos"] + (b["pos"] - a["pos"]) * k
 
 
 def report_text(rep, rig_name, sensor_name):

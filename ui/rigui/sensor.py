@@ -219,6 +219,7 @@ class SensorLink(threading.Thread):
         self.prev_drain = 0.0
         self.log = None
         self.opened_at = 0.0
+        self.ring = collections.deque(maxlen=15000)   # (t, angle_x, angle_y, gyro_x, gyro_y, gyro_z): 2.5 min
 
     # ---- from the HTTP threads
     def connect(self, name):
@@ -250,6 +251,17 @@ class SensorLink(threading.Thread):
             s["log"] = None if lg is None else {"file": os.path.basename(lg["path"]), "rows": lg["rows"]}
         s["gate"], s["gate_text"] = gate(s)
         return s
+
+    def window(self, t0):
+        """Every sample since t0 (the live figure: continuous, not 5 snapshots a second)."""
+        with self.lock:
+            out = []
+            for x in reversed(self.ring):
+                if x[0] < t0:
+                    break
+                out.append(x)
+        out.reverse()
+        return out
 
     def open_log(self, path, average_s=False):
         """Log every frame, or (average_s) one row of averages per second."""
@@ -379,6 +391,8 @@ class SensorLink(threading.Thread):
                     self.gaps.append((s.t, s.t - self.last.t))
                 self.last = s
                 self.frames += 1
+                e = s.extras
+                self.ring.append((s.t, s.angle_x, s.angle_y, e.get("gyro_x"), e.get("gyro_y"), e.get("gyro_z")))
                 if lg is not None and lg["avg"]:
                     self._add_avg(lg, s)
                 elif lg is not None:

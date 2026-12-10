@@ -63,11 +63,23 @@ class Axis(threading.Thread):
             return self.pos, self.vel, self.alpha
 
 
-def frame(axis, rnd):
-    th, om, al = axis.get()
-    thr = math.radians(th)
-    ay = math.sin(thr) + R_ARM * math.radians(al) / G
-    az = math.cos(thr) + R_ARM * math.radians(om) ** 2 / G
+def frame(axis, rnd, st):
+    th_axis, om_axis, al_axis = axis.get()
+    # A real sensor's angle and gyro are smooth and agree with each other (the gyro integrates
+    # to the angle's change). The polled axis position moves in steps, so the fused angle follows
+    # it with a critically damped 8 Hz filter: the angle is the filter's position, the gyro its
+    # rate. The accelerometer feels the true motion of the arm (gravity at the axis angle,
+    # r * alpha and r * omega^2 from the drive's speed).
+    if "a" not in st:
+        st.update(a=th_axis, v=0.0)
+    dt, w = 0.01, 2 * math.pi * 8.0
+    al = w * w * (th_axis - st["a"]) - 2 * w * st["v"]
+    st["v"] += al * dt
+    st["a"] += st["v"] * dt
+    th, om = st["a"], st["v"]
+    thr = math.radians(th_axis)
+    ay = math.sin(thr) + R_ARM * math.radians(al_axis) / G
+    az = math.cos(thr) + R_ARM * math.radians(om_axis) ** 2 / G
     ang = th + OFFSET + rnd.gauss(0, NOISE)
     return ("E:%+08.3f,%+08.3f;CIMU:%+09.5f,%+09.5f,%+09.5f;%+09.3f,%+09.3f,%+09.3f;\r\n" % (
         -ang, 0.05 + rnd.gauss(0, NOISE), 0.002 + rnd.gauss(0, 0.001), -ay + rnd.gauss(0, 0.001),
@@ -77,9 +89,10 @@ def frame(axis, rnd):
 def serve(conn, axis):
     rnd = random.Random(7)
     nxt = time.time()
+    st = {}
     try:
         while True:
-            conn.sendall(frame(axis, rnd))
+            conn.sendall(frame(axis, rnd, st))
             nxt += 0.01
             time.sleep(max(0.0, nxt - time.time()))
     except OSError:

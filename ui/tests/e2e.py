@@ -146,7 +146,9 @@ def main():
             lt = f.get("live_test")
             if lt and f["state"] == "running":
                 seen["rows"] = max(seen["rows"], sum(1 for r in lt["rows"] if r["kind"] == "hold" and r["ok"] is not None))
-                seen["trace"] = max(seen["trace"], len(lt["trace"]["t"]))
+                if lt["trace"]:
+                    seen["trace"] = max(seen["trace"], len(lt["trace"]["t"]))
+                    seen["vel"] = max(seen.get("vel", 0), sum(1 for v in lt["trace"]["gyro"] if v is not None))
             return f["state"] == "done"
         j = wait_all(watch, 180, "the result")
         f = j["flow"]
@@ -156,14 +158,16 @@ def main():
         assert any("switching the rig on" in x for x in seen["steps"]), seen
         assert any("enabling" in x for x in seen["steps"]), seen
         assert not j["rig"]["homed"] and j["rig"]["enabled"], j["rig"]
-        assert seen["rows"] >= 4 and seen["trace"] > 50, seen
+        assert seen["rows"] >= 4 and seen["trace"] > 50 and seen.get("vel", 0) > 50, seen
         print("ok  never referenced; live table %d holds judged live, plot %d points" % (seen["rows"], seen["trace"]))
         rep = http("/api/flow/report")
         names = [c["name"] for c in rep["checks"]]
-        for need in ("Holds: same angle again", "Swings: angle", "Swings: amplitude", "Gyro rate"):
+        for need in ("Holds: same angle again", "Swings: angle", "Swings: amplitude", "Gyro rate", "Gyro adds up",
+                     "Angle vs its own gyro", "Filter lag", "Accelerometer follows the motion"):
             assert need in names, (need, names)
         meas = [m["name"] for m in rep["measured"]]
-        for need in ("Latency", "Fast swings: angle", "Other angle while swinging"):
+        for need in ("Latency", "Fast swings: angle", "Other angle while swinging", "Gyro delay vs the encoder",
+                     "Accelerometer delay vs the encoder"):
             assert need in meas, (need, meas)
         assert [x["judged"] for x in rep["swings"]] == [True, False], rep["swings"]   # 10 deg/s ok, 200 deg/s2 not
         assert rep["info"]["test"] == "E2E short", rep["info"]
@@ -171,6 +175,12 @@ def main():
         print("    latency %s ms, lever arm %s m, sensor %s Hz, fails: %s" % (
             rep["info"].get("latency_ms"), rep["info"].get("lever_arm_m"), rep["info"].get("sensor_rate_hz"),
             ", ".join(fails) or "-"))
+        for c in rep["checks"]:
+            if c["name"] in ("Gyro adds up", "Angle vs its own gyro", "Filter lag", "Accelerometer follows the motion"):
+                print("    %-32s %s  %s" % (c["name"], "PASS" if c["result"] else "FAIL", c["value"]))
+        pl = rep["plot"]
+        assert all(len(pl[k]) == len(pl["t"]) for k in ("vel", "gyro", "dvel", "acc", "sacc", "dacc")), pl.keys()
+        assert sum(1 for v in pl["sacc"] if v is not None) > len(pl["t"]) // 2, pl["sacc_from"]
         if not f["run"]["ok"]:
             print(json.dumps({k: rep[k] for k in ("checks", "notes", "info")}, indent=1))
             raise SystemExit("FAIL: the streamed good sensor did not pass")

@@ -75,6 +75,11 @@ progress { width: 360px; height: 12px; vertical-align: middle; accent-color: var
 .muted { color: var(--faint); }
 .hint { color: var(--dim); font-size: 13px; }
 
+.figbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 10px 0 4px; font-size: 13px; }
+.figbar button { padding: 3px 12px; }
+.figgroup { display: inline-flex; gap: 8px; align-items: center; color: var(--dim); margin-left: 8px; }
+.figgroup label { display: inline-flex; align-items: center; gap: 4px; color: var(--text); cursor: pointer; }
+.figgroup i { display: inline-block; width: 12px; height: 3px; }
 canvas { width: 100%; max-width: 1100px; display: block; margin: 10px 0; background: #0f141a; border: 1px solid var(--line); border-radius: 6px; }
 pre { background: var(--panel2); padding: 10px; font-size: 12px; overflow: auto; border-radius: 6px; color: var(--dim); }
 details summary { cursor: pointer; font-weight: 600; color: var(--dim); padding: 2px 0; }
