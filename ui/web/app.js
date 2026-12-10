@@ -1,14 +1,14 @@
-// SST810 Rig UI: status 4x a second, the sensor, commands, the plan, the test and its result.
+// SST810 Rig: one Start, the rest by itself. Status 4x a second: the live values, what the rig
+// does, the live test, the result. Settings and the test editor are folded away at the bottom.
 'use strict';
 const $ = (id) => document.getElementById(id);
 let cfg = null;
 let reportId = -1;
+let flow = null;
 
-async function api(path, body, raw) {
+async function api(path, body) {
   const opt = body === undefined ? {} : {
-    method: 'POST',
-    headers: {'Content-Type': raw ? 'text/csv' : 'application/json'},
-    body: raw ? body : JSON.stringify(body),
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
   };
   const r = await fetch(path, opt);
   const j = await r.json().catch(() => ({error: 'HTTP ' + r.status}));
@@ -22,11 +22,18 @@ function msg(el, text, err) {
 }
 
 function fmt(v, n) { return (v === null || v === undefined || Number.isNaN(v)) ? '-' : Number(v).toFixed(n); }
+function sfmt(v, n) { return (v === null || v === undefined) ? '-' : (v >= 0 ? '+' : '') + Number(v).toFixed(n); }
 
 function hms(s) {
   s = Math.max(0, Math.round(s));
   const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60;
-  return (h ? h + ' h ' : '') + (h || m ? m + ' min ' : '') + x + ' s';
+  return (h ? h + ' h ' : '') + (h || m ? m + ' min ' : '') + (h ? '' : x + ' s');
+}
+
+function lamp(id, state, title) {
+  const el = $(id);
+  el.className = 'lamp ' + (state === true ? 'on' : state === false ? 'bad' : '');
+  el.title = title || '';
 }
 
 // ------------------------------------------------------------------ status
@@ -34,158 +41,190 @@ async function poll() {
   let j;
   try { j = await api('/api/status'); } catch (e) { j = null; }
   if (!j || !j.rig) {
-    $('conn').textContent = 'UI server gone'; $('conn').className = 'badge bad';
+    lamp('l_plc', false, 'the rig program on this PC is not running');
+    $('doing').textContent = 'The SST810 Rig program stopped: start it again from its shortcut.';
     return;
   }
   $('ver').textContent = 'v' + j.version;
-  paintSensor(j.sensor);
-  paintFlow(j.flow, j.rig, j.sensor);
-  if (j.flow.report_id !== reportId) {
-    reportId = j.flow.report_id;
+  const rig = j.rig, sen = j.sensor;
+  flow = j.flow;
+  lamp('l_plc', rig.connected, rig.connected ? 'PLC ' + rig.host : 'no PLC: ' + (rig.error || ''));
+  lamp('l_sensor', sen.gate ? true : (sen.connected ? null : false),
+    sen.gate ? sen.want + ', ' + sen.hz.toFixed(0) + ' Hz' : (flow.sensor_note || sen.gate_text));
+  lamp('l_rig', rig.connected ? (rig.enabled ? true : null) : false,
+    rig.connected ? (rig.enabled ? 'enabled' : rig.machine_text) : '');
+  $('l_sensor').textContent = sen.gate ? 'Sensor ' + sen.hz.toFixed(0) + ' Hz' : 'Sensor';
+  $('l_rig').textContent = rig.connected && rig.enabled ? 'Axis enabled' : 'Axis';
+  paintLive(rig, sen, flow);
+  paintFlow(flow, rig);
+  if (flow.report_id !== reportId) {
+    reportId = flow.report_id;
     if (reportId > 0) api('/api/flow/report').then((r) => { if (r && r.checks) showReport(r); });
-    refreshLogs();
   }
-  const s = j.rig;
-  if (!s.connected) {
-    $('conn').textContent = 'no PLC: ' + (s.error || ''); $('conn').className = 'badge bad';
-    for (const k of ['on', 'link', 'drives', 'ready', 'enabled', 'homed', 'moving']) $('l_' + k).classList.remove('on');
-    $('machine').textContent = '-';
-    return;
-  }
-  $('conn').textContent = 'PLC ' + s.host + ' (' + s.rtt_ms + ' ms)'; $('conn').className = 'badge ok';
-  for (const k of ['on', 'link', 'drives', 'ready', 'enabled', 'homed', 'moving']) $('l_' + k).classList.toggle('on', !!s[k]);
-  $('machine').textContent = s.machine_text;
-  $('pos').textContent = fmt(s.pos, 3);
-  $('vel').textContent = fmt(s.vel_pos, 2);
-  $('target').textContent = fmt(s.target, 3);
-  let st = s.seq_text;
-  if (s.seq >= 3 && s.err_text) st += ': ' + s.err_text;
-  $('seq').textContent = st;
-  let now = '-';
-  if (s.seq === 1) {
-    now = s.phase_text + ', ' + s.act_text;
-    if (s.phase === 1) now += ' at angle ' + (s.step + 1);
-    if (s.phase === 2) now += ', set ' + (s.step + 1) + (s.cycle ? ', cycle ' + s.cycle : '');
-    if (s.act === 2 && s.left_s > 0) now += ', ' + s.left_s.toFixed(0) + ' s left';
-  }
-  $('now').textContent = now;
-  $('prog').max = Math.max(1, s.nruns);
-  $('prog').value = s.seq === 2 ? s.nruns : Math.max(0, s.run - (s.act === 2 || s.act === 3 ? 1 : 0));
-  $('progTxt').textContent = s.nruns ? (s.run + ' / ' + s.nruns) : '';
-  const running = s.seq === 1;
-  $('savePlan').disabled = running;
-  $('testSel').disabled = running; $('copyTest').disabled = running;
-  $('delTest').disabled = running || !cfg || cfg.tests.length < 2;
-  $('gotoBtn').disabled = running;
-  $('logInfo').textContent = s.log ? s.log.file + ', ' + s.log.rows + ' rows' : '-';
 }
 
-// ------------------------------------------------------------------ sensor
-function paintSensor(x) {
-  const lamp = (id, on) => $(id).classList.toggle('on', !!on);
-  lamp('s_open', x.connected);
-  lamp('s_data', x.connected && x.age_s !== null && x.age_s < 0.5);
-  lamp('s_rate', x.connected && x.hz >= 90);
-  lamp('s_motion', x.connected && x.motion);
-  const l = x.connected ? x.last : null;
-  $('s_ax').textContent = l ? fmt(l.angle_x, 3) : '-';
-  $('s_ay').textContent = l ? fmt(l.angle_y, 3) : '-';
-  if (l && l.acc_x !== null) {
-    $('s_acc').textContent = [l.acc_x, l.acc_y, l.acc_z].map((v) => fmt(v, 4)).join('  ');
-    $('s_g').textContent = fmt(Math.hypot(l.acc_x, l.acc_y, l.acc_z), 4);
-    $('s_gyro').textContent = [l.gyro_x, l.gyro_y, l.gyro_z].map((v) => fmt(v, 2)).join('  ');
-  } else {
-    $('s_acc').textContent = $('s_g').textContent = $('s_gyro').textContent = '-';
-  }
-  $('s_stream').textContent = x.connected ? x.hz.toFixed(1) + ' Hz, ' + x.frames + ' frames, largest gap ' +
-    x.max_gap_ms + ' ms (5 s)' : '-';
-  msg($('sMsg'), x.gate ? '' : x.gate_text, !!x.want && !x.gate && x.open_s > 3);
-  $('sConnect').disabled = !!x.want;
-  $('sDisconnect').disabled = !x.want;
-  $('sPort').disabled = !!x.want;
-  $('sLogInfo').textContent = x.log ? x.log.file + ', ' + x.log.rows + ' rows' : '-';
+function paintLive(rig, sen, f) {
+  const l = f.live;
+  $('v_axis').textContent = rig.connected ? fmt(rig.pos, 3) : '-';
+  $('v_sensor').textContent = l ? fmt(l.sensor, 3) : (sen.last ? fmt(sen.last.angle_x, 3) : '-');
+  $('v_which').textContent = l ? '(' + l.which + ')' : '';
+  $('v_diff').textContent = l ? sfmt(l.diff, 3) : '-';
+  let note = '';
+  if (!sen.gate) note = 'Sensor: ' + (f.sensor_note || sen.gate_text);
+  else if (sen.last) note = 'Other angle ' + fmt(l && l.which.endsWith('X') ? sen.last.angle_y : sen.last.angle_x, 3) +
+    ' deg, sensor ' + sen.hz.toFixed(0) + ' Hz.';
+  if (!rig.connected) note = 'PLC: ' + (rig.error || 'not connected') + (note ? '. ' + note : '');
+  $('liveNote').textContent = note;
 }
 
-async function loadPorts() {
-  const j = await api('/api/sensor/ports');
-  const sel = $('sPort');
-  const cur = sel.value || j.last;
-  sel.innerHTML = '';
-  const ports = j.ports || [];
-  if (j.last && !ports.some((p) => p.port === j.last)) ports.unshift({port: j.last, text: 'last used'});
-  for (const p of ports) {
-    const o = document.createElement('option');
-    o.value = p.port; o.textContent = p.port + ' ' + p.text;
-    sel.appendChild(o);
-  }
-  if (!ports.length) { const o = document.createElement('option'); o.value = ''; o.textContent = 'no serial port found'; sel.appendChild(o); }
-  if (cur) sel.value = cur;
-}
+const BUSY = ['preparing', 'running', 'comparing'];
 
-// ------------------------------------------------------------------ the steps
-const FLOW_TEXT = {idle: '', running: 'running', comparing: 'comparing', result: 'done', aborted: 'stopped'};
-
-function paintFlow(f, rig, sen) {
-  const set = (id, cls, text) => { $(id).className = 'step ' + cls; $(id).querySelector('span').textContent = text; };
-  const st = f.state;
-  const active = st === 'running' || st === 'comparing';
-  set('st_sensor', f.sensor_ok ? 'done' : (active ? 'bad' : 'now'), f.sensor_why);
-  set('st_rig', active ? 'done' : (f.rig_ok ? 'done' : (f.sensor_ok ? 'now' : 'wait')), active ? 'test running' : f.rig_why);
-  const run = f.run;
-  if (st === 'running') {
-    set('st_test', 'now', rig.connected && rig.seq === 1 ? (rig.run + ' / ' + rig.nruns + ', ' + rig.act_text) : 'ending');
-    set('st_data', 'now', (rig.log ? rig.log.rows : 0) + ' axis rows, ' + (sen.log ? sen.log.rows : 0) + ' sensor rows');
-    set('st_cmp', 'wait', ''); set('st_res', 'wait', '');
-  } else if (st === 'comparing') {
-    set('st_test', 'done', 'done'); set('st_data', 'done', 'saved'); set('st_cmp', 'now', 'comparing'); set('st_res', 'wait', '');
-  } else if (st === 'result') {
-    set('st_test', 'done', 'done ' + run.started); set('st_data', 'done', run.stamp); set('st_cmp', 'done', 'done');
-    set('st_res', run.ok ? 'done' : 'bad', run.ok ? 'PASS' : 'FAIL');
-  } else if (st === 'aborted') {
-    set('st_test', 'bad', run.why); set('st_data', 'wait', 'not compared'); set('st_cmp', 'wait', ''); set('st_res', 'bad', 'no result');
-  } else {
-    set('st_test', f.can_start ? 'now' : 'wait', cfg ? curTest().name : '');
-    set('st_data', 'wait', ''); set('st_cmp', 'wait', ''); set('st_res', 'wait', '');
-  }
+function paintFlow(f, rig) {
+  const busy = BUSY.includes(f.state);
   $('startBtn').disabled = !f.can_start;
-  let why = '';
-  if (!f.can_start && !active) why = !f.sensor_ok ? 'Sensor: ' + f.sensor_why : (!f.rig_ok ? 'Rig: ' + f.rig_why : '');
-  msg($('startWhy'), why);
-  let fm = '';
-  if (st === 'running') fm = '"' + run.test + '" (' + run.stamp + ') running since ' + run.started + '.';
-  else if (st === 'comparing') fm = 'Comparing ' + run.rig_log + ' with ' + run.sensor_log + ' ...';
-  else if (st === 'aborted') fm = 'Test ' + run.stamp + ' stopped: ' + run.why + '. Its logs are kept; nothing was compared.';
-  else if (st === 'result') fm = 'Test ' + run.stamp + ': ' + run.verdict;
-  msg($('flowMsg'), fm, st === 'aborted');
-  $('flowMsg').dataset.state = FLOW_TEXT[st] || '';
+  $('startBtn').title = f.can_start ? '' : f.why_not;
+  $('testSel').disabled = busy;
+  let doing = '';
+  if (busy) {
+    doing = (f.set ? 'Test ' + f.set.index + ' of ' + f.set.total + ': ' : '') + (f.step || f.state);
+  } else if (f.state === 'done' && !f.error) {
+    doing = 'Finished.' + (f.results.length > 1 ? ' ' + f.results.filter((r) => r.ok).length + ' of ' +
+      f.results.length + ' passed.' : '');
+  } else if (!f.can_start) {
+    doing = f.why_not;
+  } else {
+    doing = 'Ready. Choose a test and press Start: the rig switches on, enables the axis and runs it by itself.';
+  }
+  $('doing').textContent = doing;
+  $('errBox').hidden = !f.error;
+  $('errBox').textContent = f.error ? 'Stopped: ' + f.error : '';
+  // progress of the running test
+  const running = f.state === 'running' && rig.connected && rig.seq === 1;
+  $('progRow').hidden = !running;
+  if (running) {
+    $('prog').max = Math.max(1, rig.nruns);
+    $('prog').value = Math.max(0, rig.run - (rig.act === 2 || rig.act === 3 ? 1 : 0));
+    let t = 'part ' + rig.run + ' of ' + rig.nruns;
+    const run = f.run;
+    if (run && run.minutes) t += ', about ' + hms(run.minutes * 60) + ' in all, started ' + run.started;
+    $('progTxt').textContent = t;
+  }
+  // the results of this Start
+  const tb = $('results').tBodies[0];
+  tb.innerHTML = '';
+  for (const r of f.results) {
+    const tr = document.createElement('tr');
+    cell(tr, r.test); cell(tr, r.stamp, 'muted');
+    cell(tr, r.ok === true ? 'PASS' : r.ok === false ? 'FAIL' : 'stopped', r.ok === true ? 'pass' : 'fail');
+    cell(tr, r.verdict, 'left');
+    tb.appendChild(tr);
+  }
+  $('results').hidden = !f.results.length;
+  paintLiveTest(f.live_test, busy);
+  paintEvents(f.events || []);
 }
 
-async function command(cmd, extra) {
-  msg($('cmdMsg'), '...');
-  const j = await api('/api/cmd', Object.assign({cmd}, extra || {}));
-  msg($('cmdMsg'), j.ok ? '' : j.error, !j.ok);
-  if (j.ok && cmd === 'start') refreshLogs();
-  return j;
+let lastEvents = '';
+function paintEvents(ev) {
+  const key = ev.length ? ev[0].t + ev[0].text + ev.length : '';
+  if (key === lastEvents) return;
+  lastEvents = key;
+  const ul = $('events');
+  ul.innerHTML = '';
+  if (!ev.length) { const li = document.createElement('li'); li.className = 'muted'; li.textContent = 'nothing yet'; ul.appendChild(li); }
+  for (const e of ev) {
+    const li = document.createElement('li');
+    li.className = 'ev-' + e.kind;
+    const t = document.createElement('span'); t.className = 'ev-t'; t.textContent = e.t;
+    li.appendChild(t); li.appendChild(document.createTextNode(e.text));
+    ul.appendChild(li);
+  }
 }
 
-// ------------------------------------------------------------------ config and the tests
+function paintLiveTest(lt, busy) {
+  $('liveTest').hidden = !lt;
+  if (!lt) return;
+  $('liveZero').textContent = sfmt(lt.zero, 3);
+  const tb = $('liveTbl').tBodies[0];
+  tb.innerHTML = '';
+  for (const r of lt.rows) {
+    const tr = document.createElement('tr');
+    cell(tr, r.run);
+    cell(tr, r.kind === 'hold' ? 'hold at ' + fmt(r.target, 1) + ' deg' : 'swing set (largest)');
+    cell(tr, sfmt(r.eps, 4)); cell(tr, fmt(r.sd, 4)); cell(tr, r.limit === undefined ? '' : '±' + r.limit);
+    if (r.ok === null || r.ok === undefined) cell(tr, r.kind === 'swing' ? 'judged at the end' : '', 'muted');
+    else cell(tr, r.ok ? 'ok' : 'over', r.ok ? 'pass' : 'fail');
+    tb.appendChild(tr);
+  }
+  const t = lt.trace;
+  if (t && t.t.length > 1) {
+    chart($('plotLive'), t.t, [
+      {y: t.axis, color: '#e6edf3', label: 'axis (deg)'},
+      {y: t.sensor, color: '#4aa3ff', label: 'inclinometer (deg)'},
+    ], {y: t.diff, color: '#ff6b5b', label: 'difference (deg, right scale)'});
+  }
+}
+
+// ------------------------------------------------------------------ start / stop
+function chosen() {
+  const id = $('testSel').value;
+  const s = (cfg.sets || []).find((x) => x.id === id);
+  if (s) return {id, name: s.name, minutes: s.minutes, about: 'Runs ' + s.tests.join(', ') + ' one after the other.'};
+  const t = cfg.tests.find((x) => x.id === id);
+  return t ? {id, name: t.name, minutes: t.minutes, about: t.about || ''} : null;
+}
+
+$('startBtn').addEventListener('click', async () => {
+  const c = chosen();
+  if (!c) return;
+  if (!confirm('Start "' + c.name + '"? About ' + hms(c.minutes * 60) + '.\n\nThe rig switches on and ' +
+    'enables the axis by itself, then the axis moves through the test. Keep clear of the arm.')) return;
+  $('startBtn').disabled = true;
+  const j = await api('/api/test/start', {id: c.id});
+  if (!j.ok) { $('errBox').hidden = false; $('errBox').textContent = j.error; }
+});
+
+$('stopBtn').addEventListener('click', async () => {
+  const j = await api('/api/test/stop', {});
+  if (j && j.error) { $('errBox').hidden = false; $('errBox').textContent = j.error; }
+});
+
+$('testSel').addEventListener('change', () => {
+  const c = chosen();
+  $('testAbout').textContent = c ? c.about + ' About ' + hms(c.minutes * 60) + '.' : '';
+  api('/api/config', {test: $('testSel').value});
+});
+
+// ------------------------------------------------------------------ config and the test editor
 const CHECK_KEYS = ['hold_tol', 'noise_tol', 'drift_tol', 'settle_s', 'dyn_tol', 'amp_tol', 'gain_tol', 'rate_tol'];
-
-function curTest() { return cfg.tests.find((t) => t.id === cfg.test) || cfg.tests[0]; }
+let editId = null;
 
 function fillConfig(c) {
   cfg = c;
   $('host').value = c.plc_host; $('port').value = c.plc_port;
   const sel = $('testSel');
   sel.innerHTML = '';
-  for (const t of c.tests) {
-    const o = document.createElement('option');
-    o.value = t.id; o.textContent = t.name + '  (about ' + hms(t.minutes * 60) + ')';
-    sel.appendChild(o);
-  }
-  const t = curTest();
-  sel.value = t.id;
-  $('testAbout').textContent = t.about || '';
+  const group = (label) => { const g = document.createElement('optgroup'); g.label = label; sel.appendChild(g); return g; };
+  const add = (g, id, text) => { const o = document.createElement('option'); o.value = id; o.textContent = text; g.appendChild(o); };
+  const gs = group('Sets');
+  for (const s of c.sets || []) add(gs, s.id, s.name + '  (about ' + hms(s.minutes * 60) + ')');
+  const gt = group('One test');
+  for (const t of c.tests) add(gt, t.id, t.name + '  (about ' + hms(t.minutes * 60) + ')');
+  sel.value = c.test;
+  if (!sel.value) sel.value = c.tests[0].id;
+  const ch = chosen();
+  $('testAbout').textContent = ch ? ch.about + ' About ' + hms(ch.minutes * 60) + '.' : '';
+  // the editor
+  const es = $('editSel');
+  es.innerHTML = '';
+  for (const t of c.tests) { const o = document.createElement('option'); o.value = t.id; o.textContent = t.name; es.appendChild(o); }
+  if (!editId || !c.tests.some((t) => t.id === editId)) editId = c.tests.some((t) => t.id === c.test) ? c.test : c.tests[0].id;
+  es.value = editId;
+  fillEditor(c.tests.find((t) => t.id === editId));
+  $('delTest').disabled = c.tests.length < 2;
+}
+
+function fillEditor(t) {
   $('t_name').value = t.name; $('t_about').value = t.about || '';
   $('planTime').textContent = hms(t.minutes * 60);
   $('logMode').value = t.log;
@@ -203,10 +242,9 @@ function fillConfig(c) {
       ['a', 'v', 'acc', 'n'].map((k) => `<td><input data-k="${k}" value="${s[k]}"></td>`).join('');
     tb.appendChild(tr);
   });
-  const ck = Object.assign({}, c.check_defaults, t.check);
+  const ck = Object.assign({}, cfg.check_defaults, t.check);
   for (const k of CHECK_KEYS) $('c_' + k).value = ck[k];
   $('c_accel_reject').checked = !!ck.accel_reject;
-  $('delTest').disabled = c.tests.length < 2;
 }
 
 function holdHours() {
@@ -214,7 +252,6 @@ function holdHours() {
   $('hold_h').textContent = v >= 3600 ? '= ' + (v / 3600).toFixed(2) + ' h' : '';
 }
 
-// the test as edited on the screen
 function readTest() {
   const num = (id) => { const v = Number($(id).value); if (!Number.isFinite(v)) throw new Error(id + ': not a number'); return v; };
   const angles = $('angles').value.split(/[,;\s]+/).filter((x) => x !== '').map(Number);
@@ -224,7 +261,7 @@ function readTest() {
     tr.querySelectorAll('input[data-k]').forEach((inp) => { o[inp.dataset.k] = Number(inp.value); });
     return o;
   });
-  const t = curTest();
+  const t = cfg.tests.find((x) => x.id === editId);
   const check = {accel_reject: $('c_accel_reject').checked};
   for (const k of CHECK_KEYS) check[k] = num('c_' + k);
   return {
@@ -239,85 +276,44 @@ function readTest() {
 
 function cleanTests(list) { return list.map((t) => { const o = Object.assign({}, t); delete o.minutes; return o; }); }
 
-async function saveTests(tests, test) {
-  const j = await api('/api/config', {tests: cleanTests(tests), test});
+async function saveTests(tests) {
+  const j = await api('/api/config', {tests: cleanTests(tests)});
   if (j.error) { msg($('planMsg'), j.error, true); return false; }
-  fillConfig(j);
+  fillConfig(await api('/api/config'));
   return true;
 }
 
-// save the edited test (before Start and Go to, too)
-async function savePlan() {
+$('savePlan').addEventListener('click', async () => {
   let t;
-  try { t = readTest(); } catch (e) { msg($('planMsg'), e.message, true); return false; }
-  const tests = cfg.tests.map((x) => (x.id === t.id ? t : x));
-  if (!(await saveTests(tests, t.id))) return false;
-  msg($('planMsg'), 'saved');
-  setTimeout(() => msg($('planMsg'), ''), 2000);
-  return true;
-}
-
-async function selectTest(id) {
-  const j = await api('/api/config', {test: id});
-  if (j.error) { msg($('planMsg'), j.error, true); $('testSel').value = cfg.test; return; }
-  fillConfig(j);
-}
-
-async function copyTest() {
+  try { t = readTest(); } catch (e) { msg($('planMsg'), e.message, true); return; }
+  if (await saveTests(cfg.tests.map((x) => (x.id === t.id ? t : x)))) {
+    msg($('planMsg'), 'saved'); setTimeout(() => msg($('planMsg'), ''), 2000);
+  }
+});
+$('editSel').addEventListener('change', () => { editId = $('editSel').value; fillEditor(cfg.tests.find((t) => t.id === editId)); });
+$('copyTest').addEventListener('click', async () => {
   let t;
   try { t = readTest(); } catch (e) { msg($('planMsg'), e.message, true); return; }
   const name = prompt('Name of the new test', t.name + ' (copy)');
   if (!name) return;
   t.name = name.trim();
   t.id = t.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') + '-' + Date.now().toString(36);
-  if (await saveTests(cfg.tests.concat([t]), t.id)) msg($('planMsg'), 'copied');
-}
-
-async function deleteTest() {
-  const t = curTest();
+  editId = t.id;
+  if (await saveTests(cfg.tests.concat([t]))) msg($('planMsg'), 'copied');
+});
+$('delTest').addEventListener('click', async () => {
+  const t = cfg.tests.find((x) => x.id === editId);
   if (!confirm('Delete the test "' + t.name + '"?\nIts logs and reports stay.')) return;
-  const rest = cfg.tests.filter((x) => x.id !== t.id);
-  await saveTests(rest, rest[0].id);
-}
+  editId = null;
+  await saveTests(cfg.tests.filter((x) => x.id !== t.id));
+});
+$('hold_s').addEventListener('input', holdHours);
+$('saveHost').addEventListener('click', async () => {
+  const j = await api('/api/config', {plc_host: $('host').value.trim(), plc_port: Number($('port').value)});
+  if (!j.error) fillConfig(await api('/api/config'));
+});
 
-// ------------------------------------------------------------------ comparison
-async function refreshLogs() {
-  const j = await api('/api/logs');
-  const sel = $('rigLog');
-  const cur = sel.value;
-  sel.innerHTML = '';
-  for (const l of j.logs || []) {
-    const o = document.createElement('option');
-    o.value = l.name;
-    o.textContent = l.name + '  (' + l.kb + ' kB' + (l.sensor ? ', sensor log' : ', NO sensor log') + (l.report ? ', compared' : '') + ')';
-    o.dataset.sensor = l.sensor || '';
-    sel.appendChild(o);
-  }
-  if (cur) sel.value = cur;
-  sel.title = j.dir || '';
-}
-
-async function analyse() {
-  const f = $('sensorFile').files[0];
-  const opt = $('rigLog').selectedOptions[0];
-  if (!opt) { msg($('cmpMsg'), 'no test yet', true); return; }
-  const paired = opt.dataset.sensor;
-  if (!f && !paired) { msg($('cmpMsg'), 'this test has no sensor log: choose one', true); return; }
-  const name = f ? f.name : paired;
-  msg($('cmpMsg'), 'comparing with ' + name + ' ...');
-  $('analyseBtn').disabled = true;
-  try {
-    const q = '/api/analyse?rig=' + encodeURIComponent(opt.value) + '&sensor=' + encodeURIComponent(name);
-    const j = f ? await api(q, f, true) : await api(q, '', true);
-    if (j.error) { msg($('cmpMsg'), j.error, true); return; }
-    msg($('cmpMsg'), '');
-    showReport(j);
-    refreshLogs();
-  } finally {
-    $('analyseBtn').disabled = false;
-  }
-}
-
+// ------------------------------------------------------------------ the result
 function cell(tr, v, cls) {
   const td = document.createElement('td');
   td.textContent = v;
@@ -326,9 +322,8 @@ function cell(tr, v, cls) {
 }
 
 function showReport(r) {
-  $('result').hidden = false;
-  if ($('manual').open === false) $('result').scrollIntoView({behavior: 'smooth', block: 'start'});
-  $('verdict').textContent = r.verdict;
+  $('resCard').hidden = false;
+  $('verdict').textContent = (r.test ? r.test + ': ' : '') + r.verdict;
   $('verdict').className = r.ok ? 'pass' : 'fail';
   const cb = $('checks').tBodies[0]; cb.innerHTML = '';
   for (const c of r.checks) {
@@ -376,12 +371,12 @@ function showReport(r) {
   $('saved').textContent = r.saved || '';
   if (r.plot) {
     chart($('plotAngle'), r.plot.t, [
-      {y: r.plot.axis, color: '#1d2733', label: 'axis (deg)'},
-      {y: r.plot.sensor, color: '#2a7dd1', label: 'sensor (deg)'},
-    ], {y: r.plot.err, color: '#c0392b', label: 'error (deg, right scale)'});
+      {y: r.plot.axis, color: '#e6edf3', label: 'axis (deg)'},
+      {y: r.plot.sensor, color: '#4aa3ff', label: 'sensor (deg)'},
+    ], {y: r.plot.err, color: '#ff6b5b', label: 'error (deg, right scale)'});
     chart($('plotRate'), r.plot.t, [
-      {y: r.plot.vel, color: '#1d2733', label: 'axis speed (deg/s)'},
-      {y: r.plot.gyro, color: '#2a7dd1', label: 'gyro (deg/s)'},
+      {y: r.plot.vel, color: '#e6edf3', label: 'axis speed (deg/s)'},
+      {y: r.plot.gyro, color: '#4aa3ff', label: 'gyro (deg/s)'},
     ]);
   }
 }
@@ -404,7 +399,7 @@ function chart(cv, xs, lines, right) {
   const X = (x) => L + (x - x0) / (x1 - x0 || 1) * (W - L - R);
   const [lo, hi] = range(lines.map((l) => l.y));
   const Y = (v) => T + (hi - v) / (hi - lo) * (H - T - B);
-  g.strokeStyle = '#e1e6ea'; g.fillStyle = '#607080';
+  g.strokeStyle = '#26303b'; g.fillStyle = '#8b9bab';
   for (let i = 0; i <= 4; i++) {
     const v = lo + (hi - lo) * i / 4, y = Y(v);
     g.beginPath(); g.moveTo(L, y); g.lineTo(W - R, y); g.stroke();
@@ -423,7 +418,7 @@ function chart(cv, xs, lines, right) {
   };
   for (const l of lines) draw(l.y, l.color, Y);
   let lx = L;
-  const legend = (l) => { g.fillStyle = l.color; g.fillRect(lx, 6, 12, 3); g.fillStyle = '#1d2733'; g.fillText(l.label, lx + 16, 12); lx += g.measureText(l.label).width + 32; };
+  const legend = (l) => { g.fillStyle = l.color; g.fillRect(lx, 6, 12, 3); g.fillStyle = '#c9d4de'; g.fillText(l.label, lx + 16, 12); lx += g.measureText(l.label).width + 32; };
   lines.forEach(legend);
   if (right) {
     const [rl, rh] = range([right.y]);
@@ -435,46 +430,10 @@ function chart(cv, xs, lines, right) {
   }
 }
 
-// ------------------------------------------------------------------ wiring
-document.querySelectorAll('button[data-cmd]').forEach((b) => b.addEventListener('click', () => command(b.dataset.cmd)));
-$('gotoBtn').addEventListener('click', async () => {
-  if (!(await savePlan())) return;
-  command('goto', {target: Number($('gotoTgt').value)});
-});
-$('startBtn').addEventListener('click', async () => {
-  if (!(await savePlan())) return;
-  if (!confirm('Start "' + curTest().name + '"?\n\nThe axis moves through its plan for about ' +
-    $('planTime').textContent + '.\nThe sensor and the axis are logged; the comparison runs at the end.')) return;
-  msg($('startWhy'), 'starting ...');
-  const j = await api('/api/test/start', {});
-  msg($('startWhy'), j.ok ? '' : j.error, !j.ok);
-  refreshLogs();
-});
-$('sPorts').addEventListener('click', loadPorts);
-$('sConnect').addEventListener('click', async () => {
-  const j = await api('/api/sensor/connect', {port: $('sPort').value});
-  msg($('sMsg'), j.ok ? 'opening ...' : j.error, !j.ok);
-});
-$('sDisconnect').addEventListener('click', async () => {
-  const j = await api('/api/sensor/disconnect', {});
-  msg($('sMsg'), j.ok ? '' : j.error, !j.ok);
-});
-$('savePlan').addEventListener('click', savePlan);
-$('saveHost').addEventListener('click', async () => {
-  const j = await api('/api/config', {plc_host: $('host').value.trim(), plc_port: Number($('port').value)});
-  if (!j.error) fillConfig(j);
-});
-$('testSel').addEventListener('change', () => selectTest($('testSel').value));
-$('copyTest').addEventListener('click', copyTest);
-$('delTest').addEventListener('click', deleteTest);
-$('hold_s').addEventListener('input', holdHours);
-$('refreshLogs').addEventListener('click', refreshLogs);
-$('analyseBtn').addEventListener('click', analyse);
-
+// ------------------------------------------------------------------ start-up
 (async () => {
   fillConfig(await api('/api/config'));
-  loadPorts();
-  refreshLogs();
+  api('/api/logs').then((j) => { $('dataDir').textContent = j.dir || ''; });
   poll();
   setInterval(poll, 250);
 })();

@@ -9,7 +9,7 @@ the PLC never talks to the sensor.
 |---|---|
 | `robostudio/` | the RoboStudio project: one AKD axis `ROLL`, axis_id 0, degrees, +-35 deg, 60 deg/s, 400 deg/s2, no I/O cards |
 | `roboplc/` | the RoboPLC program (the rig): bring-up, the test plan, the axis' position and speed for the UI |
-| `ui/` | **SST810 Rig**, the rig's screen (Windows installer), one step after the other: 1 sensor (connect, check the stream), 2 rig (switch on, enable, reference), 3 test (the plan, Start / Stop), 4 data (both logs), 5 compare, 6 result |
+| `ui/` | **SST810 Rig**, the rig's screen (Windows installer): one Start, the rest automatic (finds the sensor, switches the rig on, enables, runs, compares); the live axis, inclinometer and difference; a live table of every hold; what happened and why |
 
 ## What it checks
 
@@ -73,22 +73,39 @@ Temperature range, vibration and marine conditions (IEC 60945) are outside the r
 
 ## Running a test
 
+Once, on the board side:
+
 1. **RoboStudio**: open `robostudio/`, check the placeholders in its note (the AKD's bus address,
-   direction, gear ratio, soft limits against the sensor cable), set the homing method so that
-   Reference makes the levelled rig 0 deg, Apply. **RoboPLC Suite**: open `roboplc/`, upload.
-2. The sensor, once: set it up with the SST810 Monitor (ASCII continuous output, 100 Hz, motion
-   values on, 115200 baud), then close the Monitor (one program per COM port). Power it at least
-   20 minutes before a test (warm-up).
-3. **SST810 Rig**, the steps at the top of the screen go green one after the other:
-   1. **Sensor**: pick the COM port, **Connect** (the next start connects it again). It must
-      stream at >= 90 Hz without gaps, with its accelerometer and gyro values.
-   2. **Rig**: the PLC address, Switch on, Enable, Reference.
-   3. Pick the test (**Tests**), **Start test** (enabled only when 1 and 2 are green). Both logs open under one name
-      (Documents\SST810 Rig\rig-<date>.csv, sensor-<date>.csv). Keep the UI open: without it for
-      3 s the PLC stops the test; without the sensor's stream for 2 s the UI stops it.
-   4. When the test ends, the logs close and are compared; the **Result** shows PASS / FAIL and
-      the report is saved (report-<date>.txt, beside the logs in Documents\SST810 Rig). An earlier test can be compared again (with its
-      own sensor log, or with another CSV, e.g. the SST810 Monitor's).
+   direction, soft limits against the sensor cable), Apply. Switch **start at boot** on for robocnc
+   and RoboPLC (System page): from then on the board comes up ready by itself.
+2. **RoboPLC Suite**: open `roboplc/`, upload.
+3. The sensor: set it up with the SST810 Monitor (ASCII continuous output, 100 Hz, motion values
+   on, 115200 baud), then close the Monitor (one program per COM port). Power it at least 20
+   minutes before a test (warm-up).
+
+Then everything is on the **SST810 Rig** screen, and automatic:
+
+- At the top: the **axis** angle, the **inclinometer** angle and their **difference**, live. The
+  inclinometer angle shown is the one that follows the axis (X or Y, either sign), learnt from
+  the first motion and kept.
+- Pick a test or a **set** (daytime: quick, static, ship, stress; overnight: endurance, drift),
+  press **Start**. The screen finds the sensor (the port of last time, else every serial port in
+  turn), switches the rig on, enables the axis, waits for it to stand still and runs the test; a
+  set runs its tests one after the other. **No reference is needed**: the comparison takes its zero
+  from the first hold, so where the drive's zero lies does not matter.
+- While it runs: what it does now, a live plot (axis, inclinometer, difference) and a live table,
+  one row per hold and swing set with its error against the first hold. Those are seen 5 times a
+  second; PASS/FAIL comes from the full 100 Hz logs when the test ends.
+- It stops by itself, and says why, when: the axis does not move, the axis does not follow its
+  command (more than 1.5 deg behind), the sensor does not follow the axis at rest (more than 3 deg
+  away: loose), the sensor stream is lost for 2 s, the PLC link is lost for 10 s, the drive loses
+  its enable, or a move does not arrive. **Stop** ends the test and the set at once.
+- **What happened** lists every step with its time: started, the rig switched on, the axis
+  enabled, could not start (and why), stopped (and why), PASS/FAIL.
+- The result (checks, plots, details) and the files are in Documents\SST810 Rig
+  (rig-<date>.csv, sensor-<date>.csv, report-<date>.txt). The rig stays on and enabled after a
+  test, ready for the next Start.
+- **Settings** (folded at the bottom): the PLC's address and the test editor.
 
 The reference is the drive's **actual** position (POSIN, the AKD's `PL.FB`), never the command,
 so the drive's lag does not count against the sensor. The axis' **speed** is taken from that

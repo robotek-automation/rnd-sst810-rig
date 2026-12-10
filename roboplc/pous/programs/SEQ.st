@@ -22,7 +22,7 @@
    also the log: without it the run is lost anyway). The axis losing its enable or the machine
    dropping stops the test (error 8). A move not arriving in time: error 7.
 
-   ERR (S_ERR, S_REFUSED): 1 machine not ready, 2 axis not enabled, 3 axis not referenced,
+   ERR (S_ERR, S_REFUSED): 1 machine not ready, 2 axis not enabled, 3 (unused: no reference needed),
    4 target beyond the limit, 5 parameter out of range, 6 UI gone, 7 move timeout,
    8 enable or machine lost, 9 busy (a test runs), 10 stopped by the operator. *)
 
@@ -157,8 +157,6 @@ mv(GO := FALSE, ABORT := FALSE);
             v_err := 1;
           ELSIF NOT AX_ENABLED THEN
             v_err := 2;
-          ELSIF NOT AX_HOMED THEN
-            v_err := 3;
           ELSIF P_HOLD_S < 1 OR mv_v <= 0.0 OR mv_a <= 0.0 OR NOT (ph_hold OR ph_sw OR ph_ret) THEN
             v_err := 5;
           ELSE

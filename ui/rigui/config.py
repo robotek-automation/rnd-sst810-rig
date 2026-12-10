@@ -86,6 +86,15 @@ TESTS = [
      "check": {"settle_s": 60.0}},
 ]
 
+# Tests run one after the other with one Start. axis2 is not in a set: the sensor is turned 90 deg
+# on the arm before it.
+SETS = [
+    {"id": "set-day", "name": "Daytime set: quick, static, ship, stress",
+     "tests": ["quick", "static", "ship", "stress"]},
+    {"id": "set-night", "name": "Overnight set: endurance, then drift",
+     "tests": ["endurance", "drift"]},
+]
+
 DEFAULTS = {
     "plc_host": "192.168.0.10",
     "plc_port": 502,
@@ -93,9 +102,11 @@ DEFAULTS = {
     "sensor": {
         "port": "",              # COM port of the SST810 (or tcp:<host>:<port>); the last one used
         "baud": 115200,          # fixed: the sensor is set up for 115200, ASCII, 100 Hz, motion on
+        "auto": True,            # look for the sensor on every serial port until one streams
     },
-    "test": "quick",           # the selected test
+    "test": "quick",           # the selected test (or set)
     "tests": TESTS,
+    "sets": SETS,
 }
 
 

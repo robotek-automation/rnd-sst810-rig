@@ -90,7 +90,7 @@ ERR = {
     0: "",
     1: "the machine is not ready (switch it on)",
     2: "the axis is not enabled",
-    3: "the axis is not referenced",
+    3: "(not used)",
     4: "a target is beyond the limit",
     5: "a parameter is out of range",
     6: "the UI was gone for 3 s: test stopped",

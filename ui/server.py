@@ -137,6 +137,9 @@ class Handler(BaseHTTPRequestHandler):
                 c = CFG.get()
                 for t in c["tests"]:
                     t["minutes"] = round(cfgmod.plan_seconds(t["plan"]) / 60.0, 1)
+                mins = {t["id"]: t["minutes"] for t in c["tests"]}
+                c["sets"] = [dict(x, tests=[i for i in x["tests"] if i in mins]) for x in c.get("sets", [])]
+                c["sets"] = [dict(x, minutes=round(sum(mins[i] for i in x["tests"]), 1)) for x in c["sets"] if x["tests"]]
                 c["check_defaults"] = cfgmod.CHECK
                 return self._send(200, c)
             if u.path == "/api/logs":
@@ -184,10 +187,11 @@ class Handler(BaseHTTPRequestHandler):
                 part = {k: data[k] for k in ("plc_host", "plc_port", "test", "tests", "data_dir") if k in data}
                 if "tests" in part:
                     _check_tests(part["tests"])
-                if "test" in part and part["test"] not in [t["id"] for t in part.get("tests", CFG.get()["tests"])]:
+                if "test" in part and part["test"] not in [t["id"] for t in part.get("tests", CFG.get()["tests"])] \
+                        and part["test"] not in [x["id"] for x in CFG.get().get("sets", [])]:
                     raise ValueError("no test %s" % part["test"])
-                if RUNNER.status(LINK.snapshot(), SENSOR.snapshot())["state"] == "running" and \
-                        ("tests" in part or "test" in part):
+                if RUNNER.status(LINK.snapshot(), SENSOR.snapshot())["state"] in ("preparing", "running", "comparing") \
+                        and ("tests" in part or "test" in part):
                     raise ValueError("a test is running: change the tests after it")
                 return self._send(200, CFG.update(part))
             if u.path == "/api/cmd":
@@ -196,7 +200,17 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(400, {"ok": False, "error": "unknown command"})
                 return self._send(200, LINK.request("cmd", cmd=cmd, target=data.get("target", 0)))
             if u.path == "/api/test/start":
-                return self._send(200, RUNNER.start_test())
+                # {"id": a test or a set}; the rest runs by itself (rigui/runner.py)
+                c = CFG.get()
+                tid = str(data.get("id") or c["test"])
+                st = next((x for x in c.get("sets", []) if x["id"] == tid), None)
+                ids = [i for i in st["tests"] if i in [t["id"] for t in c["tests"]]] if st else [tid]
+                r = RUNNER.start_run(ids, st["name"] if st else "")
+                if r.get("ok"):
+                    CFG.update({"test": tid})
+                return self._send(200, r)
+            if u.path == "/api/test/stop":
+                return self._send(200, RUNNER.stop())
             if u.path == "/api/sensor/connect":
                 port = str(data.get("port") or "").strip()
                 if not port:
@@ -205,7 +219,7 @@ class Handler(BaseHTTPRequestHandler):
                 SENSOR.connect(port)
                 return self._send(200, {"ok": True})
             if u.path == "/api/sensor/disconnect":
-                if RUNNER.status(LINK.snapshot(), SENSOR.snapshot())["state"] == "running":
+                if RUNNER.status(LINK.snapshot(), SENSOR.snapshot())["state"] in ("preparing", "running", "comparing"):
                     return self._send(200, {"ok": False, "error": "a test is running: stop it first"})
                 SENSOR.disconnect()
                 return self._send(200, {"ok": True})
