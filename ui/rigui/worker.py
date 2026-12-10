@@ -162,6 +162,7 @@ class RigLink(threading.Thread):
                 t1 = time.time()
                 st = decode(regs)
                 self._sample(st, t1)
+                self._log_end(st, t1)
                 del st["ring"]
                 st.update(connected=True, error="", host="%s:%d" % host,
                           rtt_ms=round((t1 - t0) * 1000, 1))
@@ -297,10 +298,6 @@ class RigLink(threading.Thread):
             lg = self.log
             if lg is None:
                 return
-            if st["seq"] == 1:
-                lg["end_at"] = None
-            elif lg["end_at"] is None:
-                lg["end_at"] = t_recv + 5.0
             for c, pos, bb, run, act in smp:
                 seg = (st["seq"], run, act)       # each sample's own segment (the PLC's, at that scan)
                 tb = bb / 1000.0 + self.offset
@@ -316,6 +313,18 @@ class RigLink(threading.Thread):
             if t_recv - lg["flushed"] > 2.0:
                 lg["fh"].flush()
                 lg["flushed"] = t_recv
+
+    def _log_end(self, st, t_recv):
+        """The log closes 5 s after the test ends (done, stopped or refused), at every poll: not
+        only when new samples come, or a Stop would wait for samples that never come."""
+        with self.lock:
+            lg = self.log
+            if lg is None:
+                return
+            if st["seq"] == 1:
+                lg["end_at"] = None
+            elif lg["end_at"] is None:
+                lg["end_at"] = t_recv + 5.0
             close = lg["end_at"] is not None and t_recv >= lg["end_at"]
         if close:
             self.close_log()
