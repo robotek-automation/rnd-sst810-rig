@@ -1,8 +1,9 @@
 """The PLC link: one thread, one Modbus/TCP connection to the rig's PLC (:502).
 
-20 times a second it reads the PLC's status block (200..226) and, while a log is open, writes
-one row per NEW position sample (the PLC publishes the board time of each sample; a read that
-returns the same sample twice adds no row). Every 0.5 s it changes the heartbeat: the PLC stops
+20 times a second it reads the PLC's status block (200..293) and, while a log is open, writes
+one row per axis sample: the PLC keeps its last 16 samples (one per 10 ms scan, each with its
+board time and a running count), so every sample is logged although a poll takes 5 of them,
+and a count that jumps by more than 16 is counted as missed samples. Every 0.5 s it changes the heartbeat: the PLC stops
 a running test when the UI is gone for 3 s. Commands and the plan go out from the same thread.
 
 TIME OF A SAMPLE. The rig log is compared with the sensor's log (sensor.py), which stamps every
@@ -25,7 +26,7 @@ from .modbus import ModbusError, ModbusTCP, s16
 POLL_S = 0.05
 HEARTBEAT_S = 0.5
 LOG_FIELDS = ["t_unix", "t_board_ms", "seq", "phase", "act", "run", "step", "cycle",
-              "target_deg", "pos_deg", "cmd_deg", "vel_dps"]
+              "target_deg", "pos_deg", "cmd_deg", "vel_dps", "smp"]
 
 
 def dint(lo, hi):
@@ -58,6 +59,10 @@ def decode(regs):
         "vel": dint(g("S_VEL_LO"), g("S_VEL_HI")) / 1e3,
         "target": dint(g("S_TGT_LO"), g("S_TGT_HI")) / 1e6,
         "board_ms": dint(g("S_TMS_LO"), g("S_TMS_HI")),
+        "smp_n": r["S_SMP_N"] & 0xFFFF,
+        "ring": [(dint(g("S_R%02d_POS_LO" % i), g("S_R%02d_POS_HI" % i)) / 1e6,
+                  dint(g("S_R%02d_TMS_LO" % i), g("S_R%02d_TMS_HI" % i)),
+                  s16(g("S_R%02d_SEG" % i))) for i in range(C.N_RING)],
     }
 
 
@@ -90,8 +95,11 @@ class RigLink(threading.Thread):
         self.offset = None
         self.log = None          # {"path", "fh", "writer", "rows", "end_at", "flushed"}
         self.last_board_ms = None
+        self.last_n = None       # the count of the last axis sample taken from the ring
+        self.missed = 0          # axis samples lost since the program started (the ring overran)
+        self.taken = 0
         self.speed = collections.deque()   # (board ms, pos) of the last 0.2 s: the shown speed
-        self.ring = collections.deque(maxlen=6000)   # (PC time, pos) of every new sample: the live figure
+        self.ring = collections.deque(maxlen=15000)  # (PC time, pos) of every sample (10 ms): 2.5 min, the live figure
         self.hb = 0
         self.stop_flag = False
 
@@ -152,6 +160,7 @@ class RigLink(threading.Thread):
                 t1 = time.time()
                 st = decode(regs)
                 self._sample(st, t1)
+                del st["ring"]
                 st.update(connected=True, error="", host="%s:%d" % host,
                           rtt_ms=round((t1 - t0) * 1000, 1))
                 with self.lock:
@@ -224,30 +233,58 @@ class RigLink(threading.Thread):
         if lg:
             lg["fh"].close()
 
+    def _new_samples(self, st):
+        """The ring's samples not taken yet, oldest first: [(count, pos, board ms, run, act)]."""
+        n = st["smp_n"]
+        if self.last_n is None:
+            d = 1
+        else:
+            d = (n - self.last_n) & 0xFFFF
+            if d > 1000:                   # the PLC program restarted: start again
+                d = 1
+            elif d > C.N_RING:
+                self.missed += d - C.N_RING
+                d = C.N_RING
+        self.last_n = n
+        out = []
+        for c in range(n - d + 1, n + 1):
+            pos, b, seg = st["ring"][c & (C.N_RING - 1)]
+            if self.last_board_ms is None or b > self.last_board_ms or b < self.last_board_ms - 1000:
+                out.append((c & 0xFFFF, pos, b, seg >> 2, seg & 3))
+                self.last_board_ms = b
+        self.taken += len(out)
+        return out
+
     def _sample(self, st, t_recv):
-        b = st["board_ms"]
-        # the board-to-PC offset: the fastest answer of the last 10 s
-        if self.last_board_ms is not None and b < self.last_board_ms - 1000:
+        prev = self.last_board_ms
+        smp = self._new_samples(st) if st["smp_n"] or any(x[1] for x in st["ring"]) else []
+        st["smp_missed"], st["smp_taken"] = self.missed, self.taken
+        if not smp:
+            st["offset_ms"] = None if self.offset is None else \
+                round((t_recv - st["board_ms"] / 1000.0 - self.offset) * 1000, 1)
+            (b0, p0), (b1, p1) = (self.speed[0], self.speed[-1]) if self.speed else ((0, 0), (0, 0))
+            st["vel_pos"] = (p1 - p0) / ((b1 - b0) / 1000.0) if b1 > b0 else 0.0
+            return
+        b = smp[-1][2]
+        # the board-to-PC offset: the fastest answer of the last 10 s (from the newest sample)
+        if prev is not None and b < prev - 1000:
             self.offsets.clear()           # the board restarted (or its clock wrapped)
             self.speed.clear()
-        if b != self.last_board_ms:
-            self.offsets.append((t_recv, t_recv - b / 1000.0))
-            while self.offsets and self.offsets[0][0] < t_recv - 10.0:
-                self.offsets.popleft()
-            self.offset = min(o for _, o in self.offsets)
-        st["offset_ms"] = None if self.offset is None else round((t_recv - b / 1000.0 - self.offset) * 1000, 1)
-        new = b != self.last_board_ms
-        self.last_board_ms = b
+        self.offsets.append((t_recv, t_recv - b / 1000.0))
+        while self.offsets and self.offsets[0][0] < t_recv - 10.0:
+            self.offsets.popleft()
+        self.offset = min(o for _, o in self.offsets)
+        st["offset_ms"] = round((t_recv - b / 1000.0 - self.offset) * 1000, 1)
         # the screen's speed from the position (the drive's own speed is too noisy to read)
-        if new:
-            self.speed.append((b, st["pos"]))
-            while len(self.speed) > 2 and b - self.speed[0][0] > 200:
-                self.speed.popleft()
+        for _, pos, bb, _, _ in smp:
+            self.speed.append((bb, pos))
+        while len(self.speed) > 2 and self.speed[-1][0] - self.speed[0][0] > 200:
+            self.speed.popleft()
         (b0, p0), (b1, p1) = self.speed[0], self.speed[-1]
         st["vel_pos"] = (p1 - p0) / ((b1 - b0) / 1000.0) if b1 > b0 else 0.0
         with self.lock:
-            if new and self.offset is not None:
-                self.ring.append((b / 1000.0 + self.offset, st["pos"]))
+            for _, pos, bb, _, _ in smp:
+                self.ring.append((bb / 1000.0 + self.offset, pos))
             lg = self.log
             if lg is None:
                 return
@@ -255,22 +292,21 @@ class RigLink(threading.Thread):
                 lg["end_at"] = None
             elif lg["end_at"] is None:
                 lg["end_at"] = t_recv + 5.0
-            seg = (st["seq"], st["run"], st["act"])
-            if lg["every_s"] and new and self.offset is not None:
-                tb = b / 1000.0 + self.offset
-                if seg == lg["last_seg"] and tb - lg["last_t"] < lg["every_s"]:
-                    new = False
-                else:
+            for c, pos, bb, run, act in smp:
+                seg = (st["seq"], run, act)       # each sample's own segment (the PLC's, at that scan)
+                tb = bb / 1000.0 + self.offset
+                if lg["every_s"]:
+                    if seg == lg["last_seg"] and tb - lg["last_t"] < lg["every_s"]:
+                        continue
                     lg["last_t"], lg["last_seg"] = tb, seg
-            if new and self.offset is not None:
                 lg["writer"].writerow([
-                    "%.4f" % (b / 1000.0 + self.offset), b, st["seq"], st["phase"], st["act"], st["run"],
-                    st["step"], st["cycle"], "%.6f" % st["target"], "%.6f" % st["pos"],
-                    "%.6f" % st["cmdpos"], "%.4f" % st["vel"]])
+                    "%.4f" % tb, bb, st["seq"], st["phase"], act, run,
+                    st["step"], st["cycle"], "%.6f" % st["target"], "%.6f" % pos,
+                    "%.6f" % st["cmdpos"], "%.4f" % st["vel"], c])
                 lg["rows"] += 1
-                if t_recv - lg["flushed"] > 2.0:
-                    lg["fh"].flush()
-                    lg["flushed"] = t_recv
+            if t_recv - lg["flushed"] > 2.0:
+                lg["fh"].flush()
+                lg["flushed"] = t_recv
             close = lg["end_at"] is not None and t_recv >= lg["end_at"]
         if close:
             self.close_log()

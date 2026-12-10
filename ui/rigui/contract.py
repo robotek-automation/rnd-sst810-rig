@@ -67,7 +67,22 @@ UI_OUT = [
     ("S_NRUNS", 224, "segments in the test plan (progress)"),
     ("S_REFUSED", 225, "why the last refused command was refused (ERR_*)"),
     ("S_CMD_COUNT", 226, "+1 at every command taken or refused (the UI sees its command was handled)"),
+    ("S_SMP_N", 227, "+1 at every new axis sample (every PLC scan), wraps at 65536; sample n sits in ring slot n MOD N_RING"),
 ]
+# The last N_RING axis samples (one per PLC scan, 10 ms): the UI reads them all at every poll
+# (50 ms) and logs each new one, so no sample is lost while a poll is up to N_RING scans late.
+N_RING = 16
+RING_BASE = 230
+RING_W = 5      # words per slot
+for i in range(N_RING):
+    b = RING_BASE + RING_W * i
+    UI_OUT += [
+        ("S_R%02d_POS_LO" % i, b, "ring slot %d: axis position, micro-deg, DINT low word" % i),
+        ("S_R%02d_POS_HI" % i, b + 1, "ring slot %d: axis position, DINT high word" % i),
+        ("S_R%02d_TMS_LO" % i, b + 2, "ring slot %d: board time of the sample, ms, DINT low word" % i),
+        ("S_R%02d_TMS_HI" % i, b + 3, "ring slot %d: board time, DINT high word" % i),
+        ("S_R%02d_SEG" % i, b + 4, "ring slot %d: the test's segment at that sample: S_RUN * 4 + S_ACT" % i),
+    ]
 OUT_BASE = 200
 OUT_END = max(a for _, a, _ in UI_OUT)
 

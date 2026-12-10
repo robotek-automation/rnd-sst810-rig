@@ -73,6 +73,8 @@ function paintLive(rig, sen, f) {
   if (!sen.gate) note = 'Sensor: ' + (f.sensor_note || sen.gate_text);
   else if (sen.last) note = 'Other angle ' + fmt(l && l.which.endsWith('X') ? sen.last.angle_y : sen.last.angle_x, 3) +
     ' deg, sensor ' + sen.hz.toFixed(0) + ' Hz.';
+  if (sen.connected) note += ' Corrupt sensor frames: ' + (sen.garbled || 0) + '.';
+  if (rig.connected && rig.smp_taken !== undefined) note += ' Axis samples (10 ms): ' + rig.smp_taken + ', missed ' + rig.smp_missed + '.';
   if (!rig.connected) note = 'PLC: ' + (rig.error || 'not connected') + (note ? '. ' + note : '');
   $('liveNote').textContent = note;
 }
@@ -82,6 +84,7 @@ const BUSY = ['preparing', 'running', 'comparing'];
 function paintFlow(f, rig) {
   const busy = BUSY.includes(f.state);
   $('startBtn').disabled = !f.can_start;
+  $('allBtn').disabled = !f.can_start || !(cfg && cfg.all && cfg.all.tests.length);
   $('startBtn').title = f.can_start ? '' : f.why_not;
   $('testSel').disabled = busy;
   let doing = '';
@@ -162,8 +165,6 @@ function paintLiveTest(lt, busy) {
 // ------------------------------------------------------------------ start / stop
 function chosen() {
   const id = $('testSel').value;
-  const s = (cfg.sets || []).find((x) => x.id === id);
-  if (s) return {id, name: s.name, minutes: s.minutes, about: 'Runs ' + s.tests.join(', ') + ' one after the other.'};
   const t = cfg.tests.find((x) => x.id === id);
   return t ? {id, name: t.name, minutes: t.minutes, about: t.about || ''} : null;
 }
@@ -175,6 +176,21 @@ $('startBtn').addEventListener('click', async () => {
     'enables the axis by itself, then the axis moves through the test. Keep clear of the arm.')) return;
   $('startBtn').disabled = true;
   const j = await api('/api/test/start', {id: c.id});
+  if (!j.ok) { $('errBox').hidden = false; $('errBox').textContent = j.error; }
+});
+
+$('allBtn').addEventListener('click', async () => {
+  const a = cfg.all;
+  if (!a || !a.tests.length) return;
+  const names = a.tests.map((id, i) => {
+    const t = cfg.tests.find((x) => x.id === id);
+    return (i + 1) + '. ' + t.name + ' (about ' + hms(t.minutes * 60) + ')';
+  });
+  if (!confirm('Run all tests, the shortest first? About ' + hms(a.minutes * 60) + ' in all:\n\n' +
+    names.join('\n') + '\n\nThe rig switches on and enables the axis by itself, then runs them one after ' +
+    'the other. Stop ends the run; the finished tests keep their results. Keep clear of the arm.')) return;
+  $('allBtn').disabled = true; $('startBtn').disabled = true;
+  const j = await api('/api/test/start', {id: 'all'});
   if (!j.ok) { $('errBox').hidden = false; $('errBox').textContent = j.error; }
 });
 
@@ -201,10 +217,10 @@ function fillConfig(c) {
   sel.innerHTML = '';
   const group = (label) => { const g = document.createElement('optgroup'); g.label = label; sel.appendChild(g); return g; };
   const add = (g, id, text) => { const o = document.createElement('option'); o.value = id; o.textContent = text; g.appendChild(o); };
-  const gs = group('Sets');
-  for (const s of c.sets || []) add(gs, s.id, s.name + '  (about ' + hms(s.minutes * 60) + ')');
   const gt = group('One test');
   for (const t of c.tests) add(gt, t.id, t.name + '  (about ' + hms(t.minutes * 60) + ')');
+  $('allBtn').title = c.all && c.all.tests.length ? 'Runs ' + c.all.tests.length + ' tests, the shortest first, about ' +
+    hms(c.all.minutes * 60) + ' in all' : 'no test is part of Run all tests';
   sel.value = c.test;
   if (!sel.value) sel.value = c.tests[0].id;
   const ch = chosen();
@@ -223,6 +239,7 @@ function fillEditor(t) {
   $('t_name').value = t.name; $('t_about').value = t.about || '';
   $('planTime').textContent = hms(t.minutes * 60);
   $('logMode').value = t.log;
+  $('t_in_all').checked = t.in_all !== false;
   const p = t.plan;
   $('angles').value = p.angles.join(', ');
   $('hold_s').value = p.hold_s; $('move_v').value = p.move_v; $('move_a').value = p.move_a;
@@ -261,6 +278,7 @@ function readTest() {
   for (const k of CHECK_KEYS) check[k] = num('c_' + k);
   return {
     id: t.id, name: $('t_name').value.trim(), about: $('t_about').value.trim(), log: $('logMode').value, check,
+    in_all: $('t_in_all').checked,
     plan: {
       angles, swings, hold_s: num('hold_s'), move_v: num('move_v'), move_a: num('move_a'), limit: num('limit'),
       final_s: num('final_s'), do_holds: $('do_holds').checked, do_swings: $('do_swings').checked,

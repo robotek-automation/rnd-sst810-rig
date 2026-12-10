@@ -49,9 +49,9 @@ def _ship(a, period, n):
 # The standard tests, quick ones first, the overnight ones last. Kept in rig_config.json once
 # saved: edit, copy or delete them on the screen.
 TESTS = [
-    {"id": "quick", "name": "Quick check", "log": "full",
+    {"id": "quick", "name": "Quick check", "log": "full", "in_all": False,
      "about": "Before every session and for every new unit: alive, right and plausible. Holds at 0 and "
-              "+-10 deg, two short swing sets.",
+              "+-10 deg, two short swing sets. Not in Run all tests: Static accuracy and Ship roll cover it.",
      "plan": _plan([0, 10, -10, 0], 20, [_sw(True, 5.0, 10.0, 50, 3), _sw(True, 15.0, 20.0, 100, 3)], 20),
      "check": {}},
     {"id": "static", "name": "Static accuracy", "log": "full",
@@ -73,9 +73,9 @@ TESTS = [
      "plan": _plan([0], 20, [_sw(True, 5.0, 40.0, 400, 10), _sw(True, 10.0, 60.0, 400, 10),
                              _sw(True, 20.0, 60.0, 400, 6), _sw(True, 30.0, 60.0, 400, 4)], 30),
      "check": {"accel_reject": True}},
-    {"id": "axis2", "name": "Second axis (sensor turned 90 deg)", "log": "full",
+    {"id": "axis2", "name": "Second axis (sensor turned 90 deg)", "log": "full", "in_all": False,
      "about": "Turn the sensor 90 deg on the arm first, so its other angle turns with the shaft. Holds "
-              "0 .. +-20 deg and two ship-roll swing sets.",
+              "0 .. +-20 deg and two ship-roll swing sets. Not in Run all tests (the sensor is turned by hand).",
      "plan": _plan([0, 10, 20, -10, -20, 0], 30, [_ship(10.0, 10, 5), _ship(20.0, 10, 5)], 30),
      "check": {}},
     {"id": "endurance", "name": "Endurance roll (1 h)", "log": "full",
@@ -91,14 +91,17 @@ TESTS = [
      "check": {"settle_s": 60.0}},
 ]
 
-# Tests run one after the other with one Start. axis2 is not in a set: the sensor is turned 90 deg
-# on the arm before it.
-SETS = [
-    {"id": "set-day", "name": "Daytime set: quick, static, ship, stress",
-     "tests": ["quick", "static", "ship", "stress"]},
-    {"id": "set-night", "name": "Overnight set: endurance, then drift",
-     "tests": ["endurance", "drift"]},
-]
+
+
+def in_all(t):
+    """Is the test part of Run all tests? (A test saved before the flag: all but these two.)"""
+    return bool(t.get("in_all", t.get("id") not in ("quick", "axis2")))
+
+
+def all_ids(tests):
+    """Run all tests: every test in it, the shortest first."""
+    return [t["id"] for t in sorted((t for t in tests if in_all(t)), key=lambda t: plan_seconds(t["plan"]))]
+
 
 DEFAULTS = {
     "plc_host": "192.168.0.10",
@@ -109,9 +112,8 @@ DEFAULTS = {
         "baud": 115200,          # fixed: the sensor is set up for 115200, ASCII, 100 Hz, motion on
         "auto": True,            # look for the sensor on every serial port until one streams
     },
-    "test": "quick",           # the selected test (or set)
+    "test": "quick",           # the selected test
     "tests": TESTS,
-    "sets": SETS,
 }
 
 

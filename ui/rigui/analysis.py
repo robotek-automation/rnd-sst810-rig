@@ -84,26 +84,45 @@ def load_rig(path):
             t = _f(r.get("t_unix"))
             if t is None:
                 continue
+            smp = r.get("smp")
             rows.append({"t": t, "act": int(r["act"]), "run": int(r["run"]), "seq": int(r["seq"]),
                          "target": float(r["target_deg"]), "pos": float(r["pos_deg"]),
-                         "vel_drive": float(r["vel_dps"])})
+                         "vel_drive": float(r["vel_dps"]), "smp": int(smp) if smp not in (None, "") else None})
     rows.sort(key=lambda r: r["t"])
     axis_speed(rows)
     return rows
 
 
-def axis_speed(rows, span=0.2):
-    """Each row's "vel" (deg/s) from the drive's position: the central difference to the samples
-    about 50 ms before and after (the PLC's own sample times, so the poll's delay does not enter).
-    Exact for a constant acceleration; the position's 0.004 deg noise gives ~0.05 deg/s. Across a
+def _central(rows, key, out, half=0.045, span=0.2):
+    """rows[i][out] = d(key)/dt: the central difference to the rows about `half` s before and after
+    (with a row every 10 ms, the ones 5 rows away; with one every 50 ms, the next ones). Across a
     gap (> span) the one-sided difference; with no neighbour at all, 0."""
     n = len(rows)
+    lo = hi = 0
     for i, r in enumerate(rows):
-        a = rows[i - 1] if i > 0 and r["t"] - rows[i - 1]["t"] <= span else None
-        b = rows[i + 1] if i + 1 < n and rows[i + 1]["t"] - r["t"] <= span else None
+        t = r["t"]
+        while lo + 1 < i and rows[lo + 1]["t"] <= t - half:
+            lo += 1
+        if hi < i:
+            hi = i
+        while hi + 1 < n and rows[hi]["t"] < t + half:
+            hi += 1
+        a = rows[lo] if lo < i and t - rows[lo]["t"] <= span else \
+            (rows[i - 1] if i > 0 and t - rows[i - 1]["t"] <= span else None)
+        b = rows[hi] if hi > i and rows[hi]["t"] - t <= span else \
+            (rows[i + 1] if i + 1 < n and rows[i + 1]["t"] - t <= span else None)
         p, q = a or r, b or r
-        r["vel"] = (q["pos"] - p["pos"]) / (q["t"] - p["t"]) if q["t"] > p["t"] else 0.0
+        r[out] = (q[key] - p[key]) / (q["t"] - p["t"]) if q["t"] > p["t"] else 0.0
 
+
+def axis_speed(rows):
+    """Each row's "vel" (deg/s) from the drive's position over about +-50 ms (the PLC's own sample
+    times, so the poll's delay does not enter). Exact for a constant acceleration; the position's
+    0.004 deg noise gives ~0.05 deg/s."""
+    _central(rows, "pos", "vel")
+
+
+SENSOR_HZ = 100.0      # the sensor is set up to stream at 100 Hz
 
 SENSOR_COLS = ("angle_x_deg", "angle_y_deg", "acc_x", "acc_y", "acc_z", "gyro_x", "gyro_y", "gyro_z")
 
@@ -217,6 +236,37 @@ def analyse(rig, sensor, check):
             "the sensor must stream the whole test at its full rate")
     rep["info"]["sensor_rate_hz"] = fnum(rate, 1)
 
+    # ---- every frame and every axis sample: counted, not assumed
+    stream = sensor.get("stream") or {}
+    got = sum(n or 0 for n in sensor["n"]) if avg else len(st)
+    span_s = (stream["last_t"] - stream["first_t"]) if stream.get("last_t") and stream.get("first_t") \
+        else (st[-1] - st[0])
+    if stream.get("frames"):
+        got = stream["frames"]
+    expect = int(round(span_s * SENSOR_HZ)) + 1
+    missing = expect - got
+    garbled = stream.get("garbled")
+    rep["info"]["sensor_frames"] = got
+    rep["info"]["sensor_frames_expected"] = expect
+    if garbled is not None:
+        rep["info"]["sensor_garbled"] = garbled
+    tol = max(2, int(expect * 0.0002))
+    chk("Sensor frames", missing <= tol and not garbled,
+        "%d of %d frames%s%s" % (got, expect, ", %d missing" % missing if missing > 0 else "",
+                                 ", %d corrupt" % garbled if garbled else (", none corrupt" if garbled == 0 else "")),
+        "none missing (+-%d for the clocks), none corrupt" % tol,
+        "at %g Hz over the test's time; the sensor's ASCII has no frame counter, so a lost frame shows "
+        "only in this count" % SENSOR_HZ)
+    smps = [r["smp"] for r in rig if r.get("smp") is not None]
+    if len(smps) > 1 and not avg:
+        lost = sum(((b - a) & 0xFFFF) - 1 for a, b in zip(smps, smps[1:]) if 1 < ((b - a) & 0xFFFF) < 1000)
+        rep["info"]["axis_samples"] = len(smps)
+        rep["info"]["axis_samples_missed"] = lost
+        dtb = sorted(b["t"] - a["t"] for a, b in zip(rig, rig[1:]))
+        chk("Axis samples", lost == 0, "%d samples, %d missed, %.0f ms apart" % (
+            len(smps), lost, 1000 * dtb[len(dtb) // 2]), "none missed",
+            "every PLC scan's position (10 ms) is logged; the PLC keeps its last 16 for the UI's poll")
+
     gap = 2.5 if avg else 0.1
     ser = {c: Series(st, sensor[c], gap) for c in SENSOR_COLS + (("angle_x_std", "angle_y_std") if avg else ())}
     segs = segments(rig)
@@ -297,8 +347,8 @@ def analyse(rig, sensor, check):
         rows = s["rows"]
         t_a, t_b = rows[0]["t"], rows[-1]["t"]
         win0 = t_a + settle if t_b - t_a > 2 * settle else t_a + (t_b - t_a) / 2
-        # 1 s averages: the last 2 s of a hold may share a second with the next move
-        w = [r for r in rows if r["t"] >= win0 and (not avg or r["t"] <= t_b - 2.0)] or \
+        # 1 s averages: the first second and the last 2 s of a hold may share a second with a move
+        w = [r for r in rows if r["t"] >= win0 + (1.0 if avg else 0.0) and (not avg or r["t"] <= t_b - 2.0)] or \
             [r for r in rows if r["t"] >= win0]
         sv = [v for v in (ser[ang_col].at(r["t"]) for r in w) if v is not None]
         sv = [sign * v for v in sv]
@@ -310,14 +360,28 @@ def analyse(rig, sensor, check):
         drift = mean(sv[-third:]) - mean(sv[:third])
         if offset is None:
             offset = m - pos
+        creep = None
         if avg:     # within-second spread of the angle; slower changes are the drift
             sd = [v for v in (ser[ang_col.replace("_deg", "_std")].at(r["t"]) for r in w) if v is not None]
             noise = math.sqrt(mean([x * x for x in sd])) if sd else 0.0
         else:
-            noise = std(sv)
+            # a steady creep is not noise: the noise is the spread around the straight line
+            tt = [r["t"] for r in w if ser[ang_col].at(r["t"]) is not None][:len(sv)]
+            if len(tt) == len(sv) and tt[-1] > tt[0]:
+                t_m = tt[0]
+                creep, c0, _ = linreg([t - t_m for t in tt], sv)
+                if creep == creep:
+                    noise = std([v - (c0 + creep * (t - t_m)) for t, v in zip(tt, sv)])
+                else:
+                    creep, noise = None, std(sv)
+            else:
+                noise = std(sv)
         h = {"run": s["run"], "target": fnum(rows[0]["target"], 3), "axis": fnum(pos, 4),
              "sensor": fnum(m - offset, 4), "err": fnum(m - offset - pos, 4), "noise": fnum(noise, 4),
-             "drift": fnum(drift, 4), "secs": fnum(w[-1]["t"] - w[0]["t"], 1), "t0": w[0]["t"], "t1": w[-1]["t"]}
+             "drift": fnum(drift, 4), "secs": fnum(w[-1]["t"] - w[0]["t"], 1), "t0": w[0]["t"], "t1": w[-1]["t"],
+             "creep": fnum(creep, 4) if creep is not None else None,
+             "axis_moved": fnum(mean([r["pos"] for r in w[-max(1, len(w) // 3):]]) -
+                                mean([r["pos"] for r in w[:max(1, len(w) // 3)]]), 4)}
         # the other angle (cross-axis) and the gyro at rest
         ov = [v for v in (ser[other_col].at(r["t"]) for r in w) if v is not None]
         h["other"] = fnum(mean(ov), 3) if ov else None
@@ -332,6 +396,9 @@ def analyse(rig, sensor, check):
         if acc_tilt:
             av = [v for v in (acc_tilt["at"](r["t"]) for r in w) if v is not None]
             h["acc_tilt_err"] = fnum(mean(av) - acc_tilt["offset"] - pos, 3) if av else None
+            if len(av) >= 3:
+                k = max(1, len(av) // 3)
+                h["acc_moved"] = fnum(mean(av[-k:]) - mean(av[:k]), 4)
         h["frozen"] = (h["noise"] == 0) if avg else _frozen(sv)
         h["pass"] = (abs(h["err"]) <= check["hold_tol"] and h["noise"] <= check["noise_tol"] and
                      abs(h["drift"]) <= check["drift_tol"])
@@ -347,8 +414,11 @@ def analyse(rig, sensor, check):
     wn = max(h["noise"] for h in rep["holds"])
     chk("Holds: noise", wn <= check["noise_tol"], "%.4f deg (1 sigma)" % wn, "<= %g deg" % check["noise_tol"])
     wd = max(rep["holds"], key=lambda h: abs(h["drift"]))
-    chk("Holds: steady", abs(wd["drift"]) <= check["drift_tol"], "%+.4f deg in one hold" % wd["drift"],
+    why = _creep_cause(wd, check)
+    chk("Holds: steady", abs(wd["drift"]) <= check["drift_tol"], "%+.4f deg in one hold%s" % (
+        wd["drift"], " (%s)" % why if why and abs(wd["drift"]) > check["drift_tol"] else ""),
         "+- %g deg" % check["drift_tol"], "the reading must not creep while the axis stands still")
+    _creep_note(rep, check)
     zeros = [h for h in rep["holds"] if abs(h["target"]) < 1e-6]
     if len(zeros) >= 2:
         dz = zeros[-1]["err"] - zeros[0]["err"]
@@ -604,10 +674,12 @@ def _best_lag(cost, lo=-0.3, hi=0.5):
     return min([best + i * 0.001 for i in range(-5, 6)], key=cost)
 
 
-def _strokes(rig):
+def _strokes(rig, rest_s=0.1):
     """Every rest-to-rest motion of the axis: each move between holds and each stroke of a swing
     (the PLC stops the axis for a moment at every end). [(row at rest before, row at rest after)].
-    Both ends stand still, so neither the time stamps nor any latency enter what is compared."""
+    Both ends stand still, so neither the time stamps nor any latency enter what is compared: a
+    motion counts only when the axis rests at least rest_s at each end (twice the sensor's
+    latency, so the sensor has stopped too), and each end is taken in the middle of that rest."""
     moving = [abs(r["vel"]) > 0.5 and r["act"] in (1, 3) for r in rig]
     out, i, n = [], 0, len(rig)
     while i < n:
@@ -618,8 +690,17 @@ def _strokes(rig):
         while j < n and moving[j]:
             j += 1
         if i > 0 and j < n:
-            a, b = rig[i - 1], rig[j]
-            if b["t"] - a["t"] < 120 and abs(b["pos"] - a["pos"]) >= 1.0:
+            # the ends: the middle of the standstill before and after (at most 0.3 s out), as far
+            # as it gets from both motions: the sensor's gyro and angle arrive a little later
+            # than the encoder, so they must have stopped too, and not started the next one
+            k, m = i - 1, j
+            while k > 0 and not moving[k - 1] and rig[i - 1]["t"] - rig[k - 1]["t"] <= 0.6:
+                k -= 1
+            while m + 1 < n and not moving[m + 1] and rig[m + 1]["t"] - rig[j]["t"] <= 0.6:
+                m += 1
+            a, b = rig[(k + i - 1) // 2], rig[(j + m) // 2]
+            long_enough = rig[i - 1]["t"] - rig[k]["t"] >= rest_s and rig[m]["t"] - rig[j]["t"] >= rest_s
+            if long_enough and b["t"] - a["t"] < 120 and abs(b["pos"] - a["pos"]) >= 1.0:
                 out.append((a, b))
         i = j
     return out
@@ -655,7 +736,8 @@ def _motion_checks(rig, ser, ang_col, sign, holds, swings, alpha, acc_tilt, chec
                           measured lever arm if one is set)
     The delays of the gyro and the accelerometer against the encoder are measured, not judged:
     they include the serial link to this PC and the PLC's sampling."""
-    strokes = _strokes(rig)
+    lat = (rep["info"].get("latency_ms") or 0) / 1000.0
+    strokes = _strokes(rig, max(0.1, 2 * lat))
     if len(strokes) < 2:
         return None
     tol_rel, tol_abs = float(check["int_tol"]) / 100.0, float(check["int_abs"])
@@ -923,14 +1005,49 @@ def _gyro_map(ser, rows, tau):
             "at": ser[c].at}
 
 
+def _creep_cause(h, check):
+    """Why a hold's reading moved: the encoder moved (the rig), the raw accelerometer moved with
+    it (the arm or the mount turned, the motor did not), or neither did (the sensor's filter)."""
+    d = h["drift"]
+    if abs(d) <= check["drift_tol"]:
+        return ""
+    if abs(h.get("axis_moved") or 0) > abs(d) / 2:
+        return "the axis moved too"
+    am = h.get("acc_moved")
+    if am is None:
+        return ""
+    if abs(am - d) < abs(d) / 2:
+        return "its accelerometer moved with it: the arm or the mount turned, not the motor"
+    if abs(am) < abs(d) / 3:
+        return "the encoder and its own accelerometer stayed still: the sensor's filter"
+    return ""
+
+
+def _creep_note(rep, check):
+    """After a move, does the reading creep on in the direction of that move (a filter that keeps
+    a wrong gyro offset learnt while moving)?"""
+    hs = rep["holds"]
+    rows = []
+    for a, b in zip(hs, hs[1:]):
+        mv = b["target"] - a["target"]
+        if abs(mv) > 1 and b.get("creep") is not None and abs(b["drift"]) > check["drift_tol"] \
+                and "filter" in _creep_cause(b, check):
+            rows.append((mv, b))
+    if len(rows) >= 2 and all((mv > 0) == (h["creep"] > 0) for mv, h in rows):
+        worst = max(rows, key=lambda x: abs(x[1]["creep"]))[1]
+        rep["notes"].append(
+            "After %d moves the sensor's angle kept creeping in the direction of the move (up to %.3f deg/s, "
+            "%+.3f deg over a hold at %g deg) while the encoder and the sensor's own accelerometer stood still: "
+            "the sensor's filter, not the rig. Its gyro offset after a move may be wrong; run the Static "
+            "accuracy test (60 s holds) to see how long it takes to settle." % (
+                len(rows), abs(worst["creep"]), worst["drift"], worst["target"]))
+
+
 def _alpha(rig):
-    """The axis' angular acceleration (deg/s2) at each rig sample, from its speed."""
-    out = {}
-    for a, b, c in zip(rig, rig[1:], rig[2:]):
-        dt = c["t"] - a["t"]
-        if 0 < dt < 0.2:
-            out[b["t"]] = (c["vel"] - a["vel"]) / dt
-    return out
+    """The axis' angular acceleration (deg/s2) at each rig sample, from its speed over about
+    +-50 ms (the inner samples only: the first and last have no neighbour on one side)."""
+    _central(rig, "vel", "_acc")
+    return {r["t"]: r["_acc"] for r in rig[1:-1]}
 
 
 def _plot(rig, ser, ang_col, sign, offset, tau, gyro, acc_fit=None, n=1500):
@@ -1003,10 +1120,12 @@ def report_text(rep, rig_name, sensor_name):
         L += ["", "Measured, not judged:"]
         for m in rep["measured"]:
             L.append("  %-28s %s   (%s)" % (m["name"], m["value"], m["why"]))
-    L += ["", "Holds (deg):", "  run  target     axis   sensor      err    noise    drift   result"]
+    L += ["", "Holds (deg; noise = spread around the creep; creep in deg/s):",
+          "  run  target     axis   sensor      err    noise    drift    creep   result"]
     for h in rep["holds"]:
-        L.append("  %3d  %6.2f  %7.3f  %7.3f  %+7.3f  %7.4f  %+7.4f   %s" % (
+        L.append("  %3d  %6.2f  %7.3f  %7.3f  %+7.3f  %7.4f  %+7.4f  %s   %s" % (
             h["run"], h["target"], h["axis"], h["sensor"], h["err"], h["noise"], h["drift"],
+            "%+7.4f" % h["creep"] if h.get("creep") is not None else "      -",
             "PASS" if h["pass"] else "FAIL"))
     if rep["swings"]:
         L += ["", "Swings:", "  run   A deg  vmax deg/s  p99 err  max err  amplitude  other p99  drift  "

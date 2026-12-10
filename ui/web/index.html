@@ -29,6 +29,7 @@
   <div class="row">
     <select id="testSel"></select>
     <button id="startBtn" class="go big-btn">Start</button>
+    <button id="allBtn" class="go big-btn">Run all tests</button>
     <button id="stopBtn" class="stop big-btn">Stop</button>
   </div>
   <p id="testAbout" class="hint"></p>
@@ -111,6 +112,7 @@
       <label><input type="checkbox" id="do_return"> Return hold at 0 at the end (s)</label><input id="final_s" size="7">
       <label>Log</label>
       <select id="logMode"><option value="full">every sample (100 Hz)</option><option value="1s">1 s averages (long holds, no swings)</option></select>
+      <label><input type="checkbox" id="t_in_all"> Part of Run all tests</label><span></span>
     </div>
     <details>
       <summary>Limits of this test</summary>

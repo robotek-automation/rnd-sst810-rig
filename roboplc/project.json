@@ -877,6 +877,978 @@
             "group": "GVL_UI_OUT"
           },
           {
+            "name": "S_SMP_N",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW227",
+            "initialValue": null,
+            "documentation": "+1 at every new axis sample (every PLC scan), wraps at 65536; sample n sits in ring slot n MOD N_RING (:502 register 227)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R00_POS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW230",
+            "initialValue": null,
+            "documentation": "ring slot 0: axis position, micro-deg, DINT low word (:502 register 230)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R00_POS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW231",
+            "initialValue": null,
+            "documentation": "ring slot 0: axis position, DINT high word (:502 register 231)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R00_TMS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW232",
+            "initialValue": null,
+            "documentation": "ring slot 0: board time of the sample, ms, DINT low word (:502 register 232)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R00_TMS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW233",
+            "initialValue": null,
+            "documentation": "ring slot 0: board time, DINT high word (:502 register 233)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R00_SEG",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW234",
+            "initialValue": null,
+            "documentation": "ring slot 0: the test's segment at that sample: S_RUN * 4 + S_ACT (:502 register 234)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R01_POS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW235",
+            "initialValue": null,
+            "documentation": "ring slot 1: axis position, micro-deg, DINT low word (:502 register 235)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R01_POS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW236",
+            "initialValue": null,
+            "documentation": "ring slot 1: axis position, DINT high word (:502 register 236)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R01_TMS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW237",
+            "initialValue": null,
+            "documentation": "ring slot 1: board time of the sample, ms, DINT low word (:502 register 237)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R01_TMS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW238",
+            "initialValue": null,
+            "documentation": "ring slot 1: board time, DINT high word (:502 register 238)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R01_SEG",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW239",
+            "initialValue": null,
+            "documentation": "ring slot 1: the test's segment at that sample: S_RUN * 4 + S_ACT (:502 register 239)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R02_POS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW240",
+            "initialValue": null,
+            "documentation": "ring slot 2: axis position, micro-deg, DINT low word (:502 register 240)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R02_POS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW241",
+            "initialValue": null,
+            "documentation": "ring slot 2: axis position, DINT high word (:502 register 241)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R02_TMS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW242",
+            "initialValue": null,
+            "documentation": "ring slot 2: board time of the sample, ms, DINT low word (:502 register 242)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R02_TMS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW243",
+            "initialValue": null,
+            "documentation": "ring slot 2: board time, DINT high word (:502 register 243)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R02_SEG",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW244",
+            "initialValue": null,
+            "documentation": "ring slot 2: the test's segment at that sample: S_RUN * 4 + S_ACT (:502 register 244)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R03_POS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW245",
+            "initialValue": null,
+            "documentation": "ring slot 3: axis position, micro-deg, DINT low word (:502 register 245)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R03_POS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW246",
+            "initialValue": null,
+            "documentation": "ring slot 3: axis position, DINT high word (:502 register 246)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R03_TMS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW247",
+            "initialValue": null,
+            "documentation": "ring slot 3: board time of the sample, ms, DINT low word (:502 register 247)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R03_TMS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW248",
+            "initialValue": null,
+            "documentation": "ring slot 3: board time, DINT high word (:502 register 248)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R03_SEG",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW249",
+            "initialValue": null,
+            "documentation": "ring slot 3: the test's segment at that sample: S_RUN * 4 + S_ACT (:502 register 249)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R04_POS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW250",
+            "initialValue": null,
+            "documentation": "ring slot 4: axis position, micro-deg, DINT low word (:502 register 250)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R04_POS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW251",
+            "initialValue": null,
+            "documentation": "ring slot 4: axis position, DINT high word (:502 register 251)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R04_TMS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW252",
+            "initialValue": null,
+            "documentation": "ring slot 4: board time of the sample, ms, DINT low word (:502 register 252)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R04_TMS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW253",
+            "initialValue": null,
+            "documentation": "ring slot 4: board time, DINT high word (:502 register 253)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R04_SEG",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW254",
+            "initialValue": null,
+            "documentation": "ring slot 4: the test's segment at that sample: S_RUN * 4 + S_ACT (:502 register 254)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R05_POS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW255",
+            "initialValue": null,
+            "documentation": "ring slot 5: axis position, micro-deg, DINT low word (:502 register 255)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R05_POS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW256",
+            "initialValue": null,
+            "documentation": "ring slot 5: axis position, DINT high word (:502 register 256)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R05_TMS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW257",
+            "initialValue": null,
+            "documentation": "ring slot 5: board time of the sample, ms, DINT low word (:502 register 257)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R05_TMS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW258",
+            "initialValue": null,
+            "documentation": "ring slot 5: board time, DINT high word (:502 register 258)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R05_SEG",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW259",
+            "initialValue": null,
+            "documentation": "ring slot 5: the test's segment at that sample: S_RUN * 4 + S_ACT (:502 register 259)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R06_POS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW260",
+            "initialValue": null,
+            "documentation": "ring slot 6: axis position, micro-deg, DINT low word (:502 register 260)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R06_POS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW261",
+            "initialValue": null,
+            "documentation": "ring slot 6: axis position, DINT high word (:502 register 261)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R06_TMS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW262",
+            "initialValue": null,
+            "documentation": "ring slot 6: board time of the sample, ms, DINT low word (:502 register 262)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R06_TMS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW263",
+            "initialValue": null,
+            "documentation": "ring slot 6: board time, DINT high word (:502 register 263)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R06_SEG",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW264",
+            "initialValue": null,
+            "documentation": "ring slot 6: the test's segment at that sample: S_RUN * 4 + S_ACT (:502 register 264)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R07_POS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW265",
+            "initialValue": null,
+            "documentation": "ring slot 7: axis position, micro-deg, DINT low word (:502 register 265)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R07_POS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW266",
+            "initialValue": null,
+            "documentation": "ring slot 7: axis position, DINT high word (:502 register 266)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R07_TMS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW267",
+            "initialValue": null,
+            "documentation": "ring slot 7: board time of the sample, ms, DINT low word (:502 register 267)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R07_TMS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW268",
+            "initialValue": null,
+            "documentation": "ring slot 7: board time, DINT high word (:502 register 268)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R07_SEG",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW269",
+            "initialValue": null,
+            "documentation": "ring slot 7: the test's segment at that sample: S_RUN * 4 + S_ACT (:502 register 269)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R08_POS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW270",
+            "initialValue": null,
+            "documentation": "ring slot 8: axis position, micro-deg, DINT low word (:502 register 270)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R08_POS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW271",
+            "initialValue": null,
+            "documentation": "ring slot 8: axis position, DINT high word (:502 register 271)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R08_TMS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW272",
+            "initialValue": null,
+            "documentation": "ring slot 8: board time of the sample, ms, DINT low word (:502 register 272)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R08_TMS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW273",
+            "initialValue": null,
+            "documentation": "ring slot 8: board time, DINT high word (:502 register 273)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R08_SEG",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW274",
+            "initialValue": null,
+            "documentation": "ring slot 8: the test's segment at that sample: S_RUN * 4 + S_ACT (:502 register 274)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R09_POS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW275",
+            "initialValue": null,
+            "documentation": "ring slot 9: axis position, micro-deg, DINT low word (:502 register 275)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R09_POS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW276",
+            "initialValue": null,
+            "documentation": "ring slot 9: axis position, DINT high word (:502 register 276)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R09_TMS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW277",
+            "initialValue": null,
+            "documentation": "ring slot 9: board time of the sample, ms, DINT low word (:502 register 277)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R09_TMS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW278",
+            "initialValue": null,
+            "documentation": "ring slot 9: board time, DINT high word (:502 register 278)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R09_SEG",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW279",
+            "initialValue": null,
+            "documentation": "ring slot 9: the test's segment at that sample: S_RUN * 4 + S_ACT (:502 register 279)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R10_POS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW280",
+            "initialValue": null,
+            "documentation": "ring slot 10: axis position, micro-deg, DINT low word (:502 register 280)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R10_POS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW281",
+            "initialValue": null,
+            "documentation": "ring slot 10: axis position, DINT high word (:502 register 281)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R10_TMS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW282",
+            "initialValue": null,
+            "documentation": "ring slot 10: board time of the sample, ms, DINT low word (:502 register 282)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R10_TMS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW283",
+            "initialValue": null,
+            "documentation": "ring slot 10: board time, DINT high word (:502 register 283)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R10_SEG",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW284",
+            "initialValue": null,
+            "documentation": "ring slot 10: the test's segment at that sample: S_RUN * 4 + S_ACT (:502 register 284)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R11_POS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW285",
+            "initialValue": null,
+            "documentation": "ring slot 11: axis position, micro-deg, DINT low word (:502 register 285)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R11_POS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW286",
+            "initialValue": null,
+            "documentation": "ring slot 11: axis position, DINT high word (:502 register 286)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R11_TMS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW287",
+            "initialValue": null,
+            "documentation": "ring slot 11: board time of the sample, ms, DINT low word (:502 register 287)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R11_TMS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW288",
+            "initialValue": null,
+            "documentation": "ring slot 11: board time, DINT high word (:502 register 288)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R11_SEG",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW289",
+            "initialValue": null,
+            "documentation": "ring slot 11: the test's segment at that sample: S_RUN * 4 + S_ACT (:502 register 289)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R12_POS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW290",
+            "initialValue": null,
+            "documentation": "ring slot 12: axis position, micro-deg, DINT low word (:502 register 290)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R12_POS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW291",
+            "initialValue": null,
+            "documentation": "ring slot 12: axis position, DINT high word (:502 register 291)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R12_TMS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW292",
+            "initialValue": null,
+            "documentation": "ring slot 12: board time of the sample, ms, DINT low word (:502 register 292)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R12_TMS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW293",
+            "initialValue": null,
+            "documentation": "ring slot 12: board time, DINT high word (:502 register 293)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R12_SEG",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW294",
+            "initialValue": null,
+            "documentation": "ring slot 12: the test's segment at that sample: S_RUN * 4 + S_ACT (:502 register 294)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R13_POS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW295",
+            "initialValue": null,
+            "documentation": "ring slot 13: axis position, micro-deg, DINT low word (:502 register 295)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R13_POS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW296",
+            "initialValue": null,
+            "documentation": "ring slot 13: axis position, DINT high word (:502 register 296)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R13_TMS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW297",
+            "initialValue": null,
+            "documentation": "ring slot 13: board time of the sample, ms, DINT low word (:502 register 297)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R13_TMS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW298",
+            "initialValue": null,
+            "documentation": "ring slot 13: board time, DINT high word (:502 register 298)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R13_SEG",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW299",
+            "initialValue": null,
+            "documentation": "ring slot 13: the test's segment at that sample: S_RUN * 4 + S_ACT (:502 register 299)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R14_POS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW300",
+            "initialValue": null,
+            "documentation": "ring slot 14: axis position, micro-deg, DINT low word (:502 register 300)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R14_POS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW301",
+            "initialValue": null,
+            "documentation": "ring slot 14: axis position, DINT high word (:502 register 301)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R14_TMS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW302",
+            "initialValue": null,
+            "documentation": "ring slot 14: board time of the sample, ms, DINT low word (:502 register 302)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R14_TMS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW303",
+            "initialValue": null,
+            "documentation": "ring slot 14: board time, DINT high word (:502 register 303)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R14_SEG",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW304",
+            "initialValue": null,
+            "documentation": "ring slot 14: the test's segment at that sample: S_RUN * 4 + S_ACT (:502 register 304)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R15_POS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW305",
+            "initialValue": null,
+            "documentation": "ring slot 15: axis position, micro-deg, DINT low word (:502 register 305)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R15_POS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW306",
+            "initialValue": null,
+            "documentation": "ring slot 15: axis position, DINT high word (:502 register 306)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R15_TMS_LO",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW307",
+            "initialValue": null,
+            "documentation": "ring slot 15: board time of the sample, ms, DINT low word (:502 register 307)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R15_TMS_HI",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW308",
+            "initialValue": null,
+            "documentation": "ring slot 15: board time, DINT high word (:502 register 308)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
+            "name": "S_R15_SEG",
+            "type": {
+              "definition": "base-type",
+              "value": "INT"
+            },
+            "location": "%QW309",
+            "initialValue": null,
+            "documentation": "ring slot 15: the test's segment at that sample: S_RUN * 4 + S_ACT (:502 register 309)",
+            "debug": false,
+            "group": "GVL_UI_OUT"
+          },
+          {
             "name": "NOW_MS",
             "type": {
               "definition": "base-type",

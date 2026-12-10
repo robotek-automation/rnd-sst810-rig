@@ -6,7 +6,7 @@ the UI server against both, driven through its HTTP API:
   the live values (axis, inclinometer, difference), ONE Start from a rig switched off and never
   referenced (it switches on and enables by itself) run to its end with the live table filling
   and compared automatically (PASS), the comparison again against synthetic sensor logs (a
-  wrong-scale, an accelerometer-only and a stuck sensor must FAIL), a set of two tests in one
+  wrong-scale, an accelerometer-only and a stuck sensor must FAIL), Run all tests (two, the shortest first) in one
   Start, an operator stop and a lost sensor (the test stops, nothing is compared).
 
     python3 ui/tests/e2e.py SIM_SERVER [WORKDIR]
@@ -83,13 +83,14 @@ def main():
     with open(cfgp, "w") as fh:
         avg_plan = dict(plan, angles=[0, 5, 5, -5, 0], hold_s=10, do_swings=False, do_return=False,
                         swings=[dict(x, on=False) for x in plan["swings"]])
-        tests = [{"id": "e2e", "name": "E2E short", "log": "full", "about": "", "plan": plan,
+        tests = [{"id": "e2e-avg", "name": "E2E 1 s averages", "log": "1s", "about": "", "plan": avg_plan,
                   "check": {"settle_s": 1.0}},
-                 {"id": "e2e-avg", "name": "E2E 1 s averages", "log": "1s", "about": "", "plan": avg_plan,
-                  "check": {"settle_s": 1.0}}]
+                 {"id": "e2e", "name": "E2E short", "log": "full", "about": "", "plan": plan,
+                  "check": {"settle_s": 1.0}},
+                 {"id": "e2e-out", "name": "E2E not in Run all", "log": "full", "about": "", "plan": plan,
+                  "check": {"settle_s": 1.0}, "in_all": False}]
         json.dump({"plc_host": "127.0.0.1", "plc_port": SIM_PORT, "data_dir": data, "tests": tests, "test": "e2e",
-                   "sensor": {"port": "", "baud": 115200, "auto": False},   # no probing of this box's ttyS*
-                   "sets": [{"id": "e2e-set", "name": "E2E set", "tests": ["e2e-avg", "e2e"]}]}, fh)
+                   "sensor": {"port": "", "baud": 115200, "auto": False}}, fh)   # no probing of this box's ttyS*
     env = dict(os.environ, HOME=work)
     procs = []
     try:
@@ -163,8 +164,15 @@ def main():
         rep = http("/api/flow/report")
         names = [c["name"] for c in rep["checks"]]
         for need in ("Holds: same angle again", "Swings: angle", "Swings: amplitude", "Gyro rate", "Gyro adds up",
-                     "Angle vs its own gyro", "Filter lag", "Accelerometer follows the motion"):
+                     "Angle vs its own gyro", "Filter lag", "Accelerometer follows the motion",
+                     "Sensor frames", "Axis samples"):
             assert need in names, (need, names)
+        byname = {c["name"]: c for c in rep["checks"]}
+        for need in ("Sensor frames", "Axis samples"):
+            assert byname[need]["result"], byname[need]
+            print("    %-32s PASS  %s" % (need, byname[need]["value"]))
+        assert rep["info"].get("sensor_garbled") == 0, rep["info"]
+        assert all(h.get("creep") is not None for h in rep["holds"]), rep["holds"]
         meas = [m["name"] for m in rep["measured"]]
         for need in ("Latency", "Fast swings: angle", "Other angle while swinging", "Gyro delay vs the encoder",
                      "Accelerometer delay vs the encoder"):
@@ -191,7 +199,10 @@ def main():
         rig_name = logs[0]["name"]
         rig = analysis.load_rig(os.path.join(data, rig_name))
         dts = [b["t"] - a["t"] for a, b in zip(rig, rig[1:])]
-        print("ok  rig log: %d rows, median %.0f ms apart" % (len(rig), 1000 * sorted(dts)[len(dts) // 2]))
+        med = sorted(dts)[len(dts) // 2]
+        smp = [r["smp"] for r in rig]
+        assert 0.008 <= med <= 0.012 and all(((b - a) & 0xFFFF) == 1 for a, b in zip(smp, smp[1:])), (med, smp[:20])
+        print("ok  rig log: %d rows, median %.0f ms apart, every PLC sample (count without a gap)" % (len(rig), 1000 * med))
         rep2 = http("/api/analyse?rig=%s&sensor=%s" % (rig_name, logs[0]["sensor"]), b"", raw=True)
         assert rep2.get("ok") is True, rep2
         print("ok  compared again from the saved logs: %s" % rep2["verdict"])
@@ -226,13 +237,15 @@ def main():
         print("report:", rep["saved"])
         # a SET in one Start: a test logged as 1 s averages (the drift test's way), then the short one
         wait(lambda s: not s["moving"], 10, "standstill")
-        r = http("/api/test/start", {"id": "e2e-set"})
+        c = http("/api/config")
+        assert c["all"]["tests"] == ["e2e", "e2e-avg"], c["all"]      # the shortest first; not e2e-out
+        r = http("/api/test/start", {"id": "all"})
         assert r["ok"], r
-        j = wait_all(lambda j: j["flow"]["state"] == "done", 300, "the set's results")
+        j = wait_all(lambda j: j["flow"]["state"] == "done", 300, "Run all tests' results")
         f = j["flow"]
         assert not f["error"] and [x["ok"] for x in f["results"]] == [True, True], f
         assert f["set"]["total"] == 2, f["set"]
-        st1 = f["results"][0]["stamp"]
+        st1 = f["results"][1]["stamp"]
         rep = json.load(open(os.path.join(data, "report-%s.json" % st1)))
         assert rep["info"].get("sensor_log") == "1 s averages", rep["info"]
         with open(os.path.join(data, "sensor-%s.csv" % st1)) as fh:
@@ -242,7 +255,7 @@ def main():
         secs = rig1[-1]["t"] - rig1[0]["t"]
         assert "angle_x_std" in head and abs(nrows - secs) < 15, (head, nrows, secs)
         assert len(rig1) < 2 * secs, (len(rig1), secs)
-        print("ok  set of 2 in one Start: %s; 1 s averages: sensor %d rows, rig %d rows over %.0f s" % (
+        print("ok  Run all tests (2, the shortest first, one left out): %s; 1 s averages: sensor %d rows, rig %d rows over %.0f s" % (
             ", ".join(x["verdict"][:4] for x in f["results"]), nrows, len(rig1), secs))
         # a stop while running
         assert http("/api/test/start", {"id": "e2e"})["ok"]

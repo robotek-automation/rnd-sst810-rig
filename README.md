@@ -27,9 +27,11 @@ how it is logged. The UI keeps several and runs the one selected. What every tes
 | Check | Default limit | Catches |
 |---|---|---|
 | Sensor stream | >= 90 Hz, no gaps | link problems |
+| Sensor frames: every frame counted against 100 Hz over the test, corrupt frames counted | none missing (+-0.02 % for the clocks), none corrupt | lost or garbled frames (the ASCII output has no frame counter or checksum, so only the count shows a loss) |
+| Axis samples: every 10 ms PLC sample logged, each with a running count | none missed | a poll that came too late (the PLC keeps its last 16 samples) |
 | Angle scale | 1 +- 3 % | gross scale error, sensor axis not along the shaft |
 | Holds: angle (zero = the first hold) | +-0.10 deg (includes the motor feedback's own error) | wrong reading, scale error |
-| Holds: noise / steady (within a hold) | 0.02 deg 1 sigma / 0.05 deg | noisy, creeping output |
+| Holds: noise (spread around the hold's straight-line trend) / steady (change within a hold) | 0.02 deg 1 sigma / 0.05 deg | noisy output / creeping output; the creep's rate is listed per hold (deg/s) and its cause named: the encoder moved (the rig), the raw accelerometer moved with it (the arm or mount), or neither (the sensor's filter) |
 | Holds: same angle again (from above, from below) | the hold limit | hysteresis, repeatability |
 | Zero after the motion | the hold limit | a zero that moves |
 | Long-term drift (holds of 30 min or more) | range of the 10-min means <= 0.05 deg | slow drift; at an angle only = scale drift |
@@ -46,7 +48,9 @@ how it is logged. The UI keeps several and runs the one selected. What every tes
 | Accelerometer follows the motion: its sideways reading vs r x alpha of the arm | correlation >= 0.9 (r within 15 % of the lever arm, if entered) | an accelerometer that does not see the motion, or a wrong axis |
 
 The motion checks compare whole moves, rest to rest, so the PC's time stamps do not enter: the
-integral of the gyro over a move must equal the angle the axis turned, whatever the timing. The
+integral of the gyro over a move must equal the angle the axis turned, whatever the timing. A move counts
+only when the axis rests at each end at least twice the sensor's latency (so the sensor has
+stopped too); the quick back-and-forth of a swing usually does not, the moves between holds do. The
 delays of the gyro and the accelerometer against the axis are measured and listed, not judged
 (they include the serial link and the PLC's sampling).
 
@@ -61,7 +65,10 @@ at the plot, run it again).
 ## The validation program
 
 The standard tests, quick ones first, the overnight ones last (edit, copy or delete them on the
-screen; the limits are per test):
+screen; the limits are per test). **Run all tests** runs every test marked "Part of Run all tests"
+(in the test editor), the shortest first: Acceleration stress, Ship roll, Static accuracy,
+Endurance roll, Drift (about 25.5 h in all). Two are left out: the Quick check (Static accuracy and
+Ship roll cover all it does) and the Second axis (the sensor is turned by hand first).
 
 | Test | About | What it proves |
 |---|---|---|
@@ -97,10 +104,10 @@ Then everything is on the **SST810 Rig** screen, and automatic:
 - At the top: the **axis** angle, the **inclinometer** angle and their **difference**, live. The
   inclinometer angle shown is the one that follows the axis (X or Y, either sign), learnt from
   the first motion and kept.
-- Pick a test or a **set** (daytime: quick, static, ship, stress; overnight: endurance, drift),
-  press **Start**. The screen finds the sensor (the port of last time, else every serial port in
-  turn), switches the rig on, enables the axis, waits for it to stand still and runs the test; a
-  set runs its tests one after the other. **No reference is needed**: the comparison takes its zero
+- Pick a test and press **Start**, or press **Run all tests** (it shows the list and the total
+  time first). The screen finds the sensor (the port of last time, else every serial port in
+  turn), switches the rig on, enables the axis, waits for it to stand still and runs the test;
+  Run all runs the tests one after the other. **No reference is needed**: the comparison takes its zero
   from the first hold, so where the drive's zero lies does not matter.
 - While it runs: what it does now, a live figure and a live table, one row per hold and swing set
   with its error against the first hold. Those are seen 5 times a second; PASS/FAIL comes from the
@@ -115,11 +122,14 @@ Then everything is on the **SST810 Rig** screen, and automatic:
 - It stops by itself, and says why, when: the axis does not move, the axis does not follow its
   command (more than 1.5 deg behind), the sensor does not follow the axis at rest (more than 3 deg
   away: loose), the sensor stream is lost for 2 s, the PLC link is lost for 10 s, the drive loses
-  its enable, or a move does not arrive. **Stop** ends the test and the set at once.
+  its enable, or a move does not arrive. **Stop** ends the test (and Run all) at once; the
+  finished tests keep their results.
 - **What happened** lists every step with its time: started, the rig switched on, the axis
   enabled, could not start (and why), stopped (and why), PASS/FAIL.
+- Under the live values: the corrupt sensor frames and the axis samples taken and missed, counted
+  from the start.
 - The result (checks, plots, details) and the files are in Documents\SST810 Rig
-  (rig-<date>.csv, sensor-<date>.csv, report-<date>.txt). The rig stays on and enabled after a
+  (rig-<date>.csv, sensor-<date>.csv with sensor-<date>.json = its frame counts, report-<date>.txt). The rig stays on and enabled after a
   test, ready for the next Start.
 - **Settings** (folded at the bottom): the PLC's address and the test editor.
 
@@ -129,14 +139,19 @@ position (central difference over the PLC's own sample times), not from the driv
 (VELIN): on the AKD that jumps by +-100 deg/s at standstill (one encoder step per sample); it is
 logged (`vel_dps`) but not used.
 
-Both logs carry this PC's clock; the PLC stamps every axis sample with the board's time, and the
+The axis is logged at the PLC's scan rate, every 10 ms: the PLC keeps its last 16 samples (each
+with its board time, a running count and the test's segment), and the UI, polling every 50 ms,
+logs each one once. The sensor is logged at its own 100 Hz: Windows' serial driver keeps the bytes
+between reads, so none are lost while the UI waits; a frame's PC time is spread evenly over each
+read. Both logs carry this PC's clock; the PLC stamps every axis sample with the board's time, and the
 UI maps that to the PC's clock (the fastest poll of the last 10 s), so the poll's delay does not
 land in the comparison. The remaining constant delay is measured as the latency.
 
 ## The register contract (:502)
 
 `ui/rigui/contract.py` is the one definition: holding registers 100..143 the UI writes
-(heartbeat, command, the plan), 200..226 the PLC writes (state, position, speed, board time).
+(heartbeat, command, the plan), 200..227 the PLC writes (state, position, speed, board time,
+the sample count) and 230..309 its last 16 axis samples (5 words each).
 `ui/tools/gen_project.py` writes them into `roboplc/project.json` as located globals
 (`--check` in the builds). Commands: 1 on, 2 off, 3 enable, 4 disable, 5 reference, 6 start,
 7 stop, 8 go to, 9 clear fault, 10 reset. The PLC refuses what it cannot do and says why.

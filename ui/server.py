@@ -72,6 +72,11 @@ def do_analyse(rig_name, sensor_name, body):
             raise ValueError("no sensor log %s" % sensor_name)
         with open(sp, encoding="utf-8-sig", errors="replace", newline="") as fh:
             sen = analysis.load_sensor(fh, rig[0]["t"] - 5, rig[-1]["t"] + 5)
+        try:        # the sensor reader's own count of the frames it got and the corrupt ones
+            with open(sp[:-4] + ".json", encoding="utf-8") as fh:
+                sen["stream"] = json.load(fh)
+        except (OSError, ValueError):
+            pass
     else:
         text = body.decode("utf-8-sig", errors="replace")
         sen = analysis.load_sensor(io.StringIO(text), rig[0]["t"] - 5, rig[-1]["t"] + 5)
@@ -137,9 +142,11 @@ class Handler(BaseHTTPRequestHandler):
                 c = CFG.get()
                 for t in c["tests"]:
                     t["minutes"] = round(cfgmod.plan_seconds(t["plan"]) / 60.0, 1)
+                    t["in_all"] = cfgmod.in_all(t)
                 mins = {t["id"]: t["minutes"] for t in c["tests"]}
-                c["sets"] = [dict(x, tests=[i for i in x["tests"] if i in mins]) for x in c.get("sets", [])]
-                c["sets"] = [dict(x, minutes=round(sum(mins[i] for i in x["tests"]), 1)) for x in c["sets"] if x["tests"]]
+                ids = cfgmod.all_ids(c["tests"])
+                c["all"] = {"tests": ids, "minutes": round(sum(mins[i] for i in ids), 1)}
+                c.pop("sets", None)
                 c["check_defaults"] = cfgmod.CHECK
                 return self._send(200, c)
             if u.path == "/api/logs":
@@ -187,8 +194,7 @@ class Handler(BaseHTTPRequestHandler):
                 part = {k: data[k] for k in ("plc_host", "plc_port", "test", "tests", "data_dir") if k in data}
                 if "tests" in part:
                     _check_tests(part["tests"])
-                if "test" in part and part["test"] not in [t["id"] for t in part.get("tests", CFG.get()["tests"])] \
-                        and part["test"] not in [x["id"] for x in CFG.get().get("sets", [])]:
+                if "test" in part and part["test"] not in [t["id"] for t in part.get("tests", CFG.get()["tests"])]:
                     raise ValueError("no test %s" % part["test"])
                 if RUNNER.status(LINK.snapshot(), SENSOR.snapshot())["state"] in ("preparing", "running", "comparing") \
                         and ("tests" in part or "test" in part):
@@ -200,14 +206,21 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(400, {"ok": False, "error": "unknown command"})
                 return self._send(200, LINK.request("cmd", cmd=cmd, target=data.get("target", 0)))
             if u.path == "/api/test/start":
-                # {"id": a test or a set}; the rest runs by itself (rigui/runner.py)
+                # {"id": a test, or "all": Run all tests, the shortest first}; the rest runs by
+                # itself (rigui/runner.py)
                 c = CFG.get()
                 tid = str(data.get("id") or c["test"])
-                st = next((x for x in c.get("sets", []) if x["id"] == tid), None)
-                ids = [i for i in st["tests"] if i in [t["id"] for t in c["tests"]]] if st else [tid]
-                r = RUNNER.start_run(ids, st["name"] if st else "")
-                if r.get("ok"):
-                    CFG.update({"test": tid})
+                if tid == "all":
+                    ids = cfgmod.all_ids(c["tests"])
+                    if not ids:
+                        return self._send(200, {"ok": False, "error": "no test is part of Run all tests"})
+                    r = RUNNER.start_run(ids, "All tests")
+                else:
+                    if tid not in [t["id"] for t in c["tests"]]:
+                        return self._send(200, {"ok": False, "error": "no test %s" % tid})
+                    r = RUNNER.start_run([tid], "")
+                    if r.get("ok"):
+                        CFG.update({"test": tid})
                 return self._send(200, r)
             if u.path == "/api/test/stop":
                 return self._send(200, RUNNER.stop())

@@ -17,6 +17,7 @@ Monitor's CSV columns, so the comparison reads both the same way.
 """
 import collections
 import csv
+import json
 import os
 import re
 import socket
@@ -63,6 +64,9 @@ class AsciiParser:
     def __init__(self):
         self.buf = bytearray()
         self.discarded = 0
+        self.garbled = 0          # stretches of bytes between frames that are no frame (a corrupt
+        self.junk_bytes = 0       # frame), and their bytes; the stream's start is not counted
+        self.synced = False
         self.imu_seen = False
         self.imu = None
         self.held = None
@@ -78,7 +82,12 @@ class AsciiParser:
         for m in SENTENCE_RE.finditer(self.buf):
             tag = m.group(1).decode() if m.group(1) else None
             vals = [float(v) for v in _VALUE_RE.findall(m.group(2))]
+            junk = bytes(self.buf[consumed:m.start()]).strip()
             consumed = m.end()
+            if self.synced and (junk or (tag == "E" and len(vals) != 2)):
+                self.garbled += 1
+                self.junk_bytes += len(junk)
+            self.synced = True
             if tag == "E":
                 if self.held is not None:
                     out.append(self._release())
@@ -242,7 +251,8 @@ class SensorLink(threading.Thread):
                  "hz": round(hz, 1), "frames": self.frames, "max_gap_ms": round(gap * 1000),
                  "age_s": round(now - self.last_at, 2) if self.last_at else None,
                  "open_s": round(now - self.opened_at, 1) if self.port is not None else 0,
-                 "discarded": self.parser.discarded, "last": None, "motion": False}
+                 "discarded": self.parser.discarded, "garbled": self.parser.garbled,
+                 "last": None, "motion": False}
             if self.last is not None:
                 x = self.last
                 s["last"] = dict(angle_x=x.angle_x, angle_y=x.angle_y, **{k: x.extras.get(k) for k in IMU_KEYS[:6]})
@@ -270,17 +280,29 @@ class SensorLink(threading.Thread):
         wr.writerow(AVG_FIELDS if average_s else LOG_FIELDS)
         with self.lock:
             old, self.log = self.log, {"path": path, "fh": fh, "writer": wr, "rows": 0, "flushed": time.time(),
-                                       "avg": average_s, "bin": None, "acc": None}
+                                       "avg": average_s, "bin": None, "acc": None, "frames": 0,
+                                       "garbled0": self.parser.garbled, "junk0": self.parser.junk_bytes,
+                                       "first_t": None, "last_t": None}
         if old:
             old["fh"].close()
 
     def close_log(self):
+        """Close the log; beside it, sensor-<stamp>.json: the frames it got and the corrupt ones."""
         with self.lock:
             lg, self.log = self.log, None
             if lg and lg["avg"]:
                 self._write_avg(lg)
+            if lg:
+                lg["garbled"] = self.parser.garbled - lg["garbled0"]
+                lg["junk"] = self.parser.junk_bytes - lg["junk0"]
         if lg:
             lg["fh"].close()
+            try:
+                with open(lg["path"][:-4] + ".json", "w", encoding="utf-8") as fh:
+                    json.dump({"frames": lg["frames"], "garbled": lg["garbled"], "junk_bytes": lg["junk"],
+                               "first_t": lg["first_t"], "last_t": lg["last_t"]}, fh, indent=1)
+            except OSError:
+                pass
         return lg
 
     @staticmethod
@@ -393,6 +415,11 @@ class SensorLink(threading.Thread):
                 self.frames += 1
                 e = s.extras
                 self.ring.append((s.t, s.angle_x, s.angle_y, e.get("gyro_x"), e.get("gyro_y"), e.get("gyro_z")))
+                if lg is not None:
+                    lg["frames"] += 1
+                    lg["last_t"] = s.t
+                    if lg["first_t"] is None:
+                        lg["first_t"] = s.t
                 if lg is not None and lg["avg"]:
                     self._add_avg(lg, s)
                 elif lg is not None:
