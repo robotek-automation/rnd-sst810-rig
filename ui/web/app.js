@@ -48,7 +48,9 @@ async function poll() {
   $('ver').textContent = 'v' + j.version;
   const rig = j.rig, sen = j.sensor;
   flow = j.flow;
-  lamp('l_plc', rig.connected, rig.connected ? 'PLC ' + rig.host : 'no PLC: ' + (rig.error || ''));
+  lamp('l_plc', rig.connected ? (rig.plc_old ? null : true) : false, rig.connected ?
+    'PLC ' + rig.host + (rig.plc_old ? ': its program is older than this screen, upload roboplc/ again' : '') :
+    'no PLC: ' + (rig.error || ''));
   lamp('l_sensor', sen.gate ? true : (sen.connected ? null : false),
     sen.gate ? sen.want + ', ' + sen.hz.toFixed(0) + ' Hz' : (flow.sensor_note || sen.gate_text));
   lamp('l_rig', rig.connected ? (rig.enabled ? true : null) : false,

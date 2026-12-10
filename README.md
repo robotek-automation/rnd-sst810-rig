@@ -94,7 +94,9 @@ Once, on the board side:
 1. **RoboStudio**: open `robostudio/`, check the placeholders in its note (the AKD's bus address,
    direction, soft limits against the sensor cable), Apply. Switch **start at boot** on for robocnc
    and RoboPLC (System page): from then on the board comes up ready by itself.
-2. **RoboPLC Suite**: open `roboplc/`, upload.
+2. **RoboPLC Suite**: open `roboplc/`, upload. Upload it again after every update of the rig:
+   the screen refuses to start a test when the board's program is older than the screen (the PLC
+   lamp turns yellow and the reason is shown).
 3. The sensor: set it up with the SST810 Monitor (ASCII continuous output, 100 Hz, motion values
    on, 115200 baud), then close the Monitor (one program per COM port). Power it at least 20
    minutes before a test (warm-up).

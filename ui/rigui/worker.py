@@ -98,6 +98,7 @@ class RigLink(threading.Thread):
         self.last_n = None       # the count of the last axis sample taken from the ring
         self.missed = 0          # axis samples lost since the program started (the ring overran)
         self.taken = 0
+        self.no_smp_since = None # board ms when the PLC was seen scanning without 10 ms samples
         self.speed = collections.deque()   # (board ms, pos) of the last 0.2 s: the shown speed
         self.ring = collections.deque(maxlen=15000)  # (PC time, pos) of every sample (10 ms): 2.5 min, the live figure
         self.hb = 0
@@ -140,6 +141,7 @@ class RigLink(threading.Thread):
                 m = ModbusTCP(host[0], host[1], timeout=1.0)
                 self.offsets.clear()
                 self.offset = None
+                self.no_smp_since = None
             t_loop = time.time()
             try:
                 if not m.connected:
@@ -257,8 +259,15 @@ class RigLink(threading.Thread):
 
     def _sample(self, st, t_recv):
         prev = self.last_board_ms
-        smp = self._new_samples(st) if st["smp_n"] or any(x[1] for x in st["ring"]) else []
+        has = bool(st["smp_n"] or any(x[1] for x in st["ring"]))
+        smp = self._new_samples(st) if has else []
         st["smp_missed"], st["smp_taken"] = self.missed, self.taken
+        # a PLC program older than this screen scans (its clock runs) but fills no sample ring:
+        # nothing could be logged or drawn, so say so instead of running blind
+        b = st["board_ms"]
+        if has or self.no_smp_since is None or b < self.no_smp_since:
+            self.no_smp_since = None if has else b
+        st["plc_old"] = self.no_smp_since is not None and b - self.no_smp_since > 2000
         if not smp:
             st["offset_ms"] = None if self.offset is None else \
                 round((t_recv - st["board_ms"] / 1000.0 - self.offset) * 1000, 1)

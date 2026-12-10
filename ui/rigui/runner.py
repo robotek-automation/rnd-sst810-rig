@@ -63,6 +63,10 @@ def cand_value(name, x, y):
     return None if v is None else (-v if name.startswith("-") else v)
 
 
+PLC_OLD = ("the PLC program on the board is older than this screen (it gives no 10 ms axis samples, so "
+          "nothing could be logged or drawn): upload roboplc/ again with the RoboPLC Suite")
+
+
 def live_diff(rig, sen, which=None):
     """The sensor angle that follows the axis (which: learnt from motion, see Runner._learn), and
     sensor - axis. Before it is learnt: the one closest to the axis. None while either side has no
@@ -181,6 +185,8 @@ class Runner(threading.Thread):
             return True, "a test is running"
         if not rig.get("connected"):
             return True, "no answer from the PLC at %s: is the board on and RoboPLC running?" % rig.get("host", "")
+        if rig.get("plc_old"):
+            return True, PLC_OLD
         return False, ""
 
     def start_run(self, ids=None, name=""):
@@ -485,6 +491,9 @@ class Runner(threading.Thread):
         if rig.get("connected"):
             w["plc_lost"] = None
             w["seq"] = rig["seq"]
+            if rig["seq"] == 1 and rig.get("plc_old"):
+                self._stop_test(PLC_OLD)
+                return
             if rig["seq"] == 1:
                 self._watch_motion(now, rig, sen)
                 if not sen["gate"]:
