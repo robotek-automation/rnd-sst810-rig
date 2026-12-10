@@ -60,8 +60,9 @@ def decode(regs):
         "target": dint(g("S_TGT_LO"), g("S_TGT_HI")) / 1e6,
         "board_ms": dint(g("S_TMS_LO"), g("S_TMS_HI")),
         "smp_n": r["S_SMP_N"] & 0xFFFF,
+        # (pos, board time low word, following error deg, segment)
         "ring": [(dint(g("S_R%02d_POS_LO" % i), g("S_R%02d_POS_HI" % i)) / 1e6,
-                  dint(g("S_R%02d_TMS_LO" % i), g("S_R%02d_TMS_HI" % i)),
+                  g("S_R%02d_TMS_LO" % i) & 0xFFFF, s16(g("S_R%02d_FERR" % i)) / 1e4,
                   s16(g("S_R%02d_SEG" % i))) for i in range(C.N_RING)],
     }
 
@@ -100,7 +101,7 @@ class RigLink(threading.Thread):
         self.taken = 0
         self.no_smp_since = None # board ms when the PLC was seen scanning without 10 ms samples
         self.speed = collections.deque()   # (board ms, pos) of the last 0.2 s: the shown speed
-        self.ring = collections.deque(maxlen=15000)  # (PC time, pos) of every sample (10 ms): 2.5 min, the live figure
+        self.ring = collections.deque(maxlen=15000)  # (PC time, pos, commanded pos) of every sample (10 ms): 2.5 min, the live figure
         self.hb = 0
         self.stop_flag = False
 
@@ -237,7 +238,9 @@ class RigLink(threading.Thread):
             lg["fh"].close()
 
     def _new_samples(self, st):
-        """The ring's samples not taken yet, oldest first: [(count, pos, board ms, run, act)]."""
+        """The ring's samples not taken yet, oldest first: [(count, pos, board ms, run, act, cmd)].
+        A slot has the low word of its board time: the rest is the newest sample's (S_TMS), at
+        most N_RING scans later."""
         n = st["smp_n"]
         if self.last_n is None:
             d = 1
@@ -251,9 +254,10 @@ class RigLink(threading.Thread):
         self.last_n = n
         out = []
         for c in range(n - d + 1, n + 1):
-            pos, b, seg = st["ring"][c & (C.N_RING - 1)]
+            pos, lo, fe, seg = st["ring"][c & (C.N_RING - 1)]
+            b = st["board_ms"] - ((st["board_ms"] - lo) & 0xFFFF)
             if self.last_board_ms is None or b > self.last_board_ms or b < self.last_board_ms - 1000:
-                out.append((c & 0xFFFF, pos, b, seg >> 2, seg & 3))
+                out.append((c & 0xFFFF, pos, b, seg >> 2, seg & 3, pos + fe))
                 self.last_board_ms = b
         self.taken += len(out)
         return out
@@ -286,19 +290,19 @@ class RigLink(threading.Thread):
         self.offset = min(o for _, o in self.offsets)
         st["offset_ms"] = round((t_recv - b / 1000.0 - self.offset) * 1000, 1)
         # the screen's speed from the position (the drive's own speed is too noisy to read)
-        for _, pos, bb, _, _ in smp:
+        for _, pos, bb, _, _, _ in smp:
             self.speed.append((bb, pos))
         while len(self.speed) > 2 and self.speed[-1][0] - self.speed[0][0] > 200:
             self.speed.popleft()
         (b0, p0), (b1, p1) = self.speed[0], self.speed[-1]
         st["vel_pos"] = (p1 - p0) / ((b1 - b0) / 1000.0) if b1 > b0 else 0.0
         with self.lock:
-            for _, pos, bb, _, _ in smp:
-                self.ring.append((bb / 1000.0 + self.offset, pos))
+            for _, pos, bb, _, _, cmd in smp:
+                self.ring.append((bb / 1000.0 + self.offset, pos, cmd))
             lg = self.log
             if lg is None:
                 return
-            for c, pos, bb, run, act in smp:
+            for c, pos, bb, run, act, cmd in smp:
                 seg = (st["seq"], run, act)       # each sample's own segment (the PLC's, at that scan)
                 tb = bb / 1000.0 + self.offset
                 if lg["every_s"]:
@@ -308,7 +312,7 @@ class RigLink(threading.Thread):
                 lg["writer"].writerow([
                     "%.4f" % tb, bb, st["seq"], st["phase"], act, run,
                     st["step"], st["cycle"], "%.6f" % st["target"], "%.6f" % pos,
-                    "%.6f" % st["cmdpos"], "%.4f" % st["vel"], c])
+                    "%.6f" % cmd, "%.4f" % st["vel"], c])
                 lg["rows"] += 1
             if t_recv - lg["flushed"] > 2.0:
                 lg["fh"].flush()

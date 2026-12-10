@@ -91,14 +91,16 @@ GIDX = {"gx": 3, "gy": 4, "gz": 5}
 
 
 def _figure(sr, rr, which, gw, t0, t1, t_start, nbins=600):
-    """The live figure from every sample (sensor ~100 Hz, axis at each PLC poll), in time bins:
-    position and speed as the bin's mean, acceleration as the change of the binned speed. So the
-    curves are continuous (a little wobbly where the data is), never 5 snapshots a second."""
+    """The live figure from every sample (sensor ~100 Hz, axis and its command every 10 ms), in
+    time bins: position and speed as the bin's mean, acceleration as the change of the binned
+    speed. So the curves are continuous (a little wobbly where the data is), never 5 snapshots a
+    second. The command's curves and the following error (command - axis) show whether the drive
+    follows: stops where the command stops, without overshoot or ringing."""
     if len(sr) < 10 or len(rr) < 5 or t1 <= t0:
         return None
     B = max(0.1, (t1 - t0) / nbins)
     n = int((t1 - t0) / B) + 1
-    acc = {k: [0.0] * n for k in ("pos", "vel", "ang", "gyr")}
+    acc = {k: [0.0] * n for k in ("pos", "vel", "ang", "gyr", "cmd", "cvel", "fe")}
     cnt = {k: [0] * n for k in acc}
 
     def add(k, t, v):
@@ -108,12 +110,15 @@ def _figure(sr, rr, which, gw, t0, t1, t_start, nbins=600):
         if 0 <= i < n:
             acc[k][i] += v
             cnt[k][i] += 1
-    for i, (t, p) in enumerate(rr):
+    for i, (t, p, c) in enumerate(rr):
         add("pos", t, p)
+        add("cmd", t, c)
+        add("fe", t, c - p)
         if 0 < i < len(rr) - 1:
-            (ta, pa), (tb, pb) = rr[i - 1], rr[i + 1]
+            (ta, pa, ca), (tb, pb, cb) = rr[i - 1], rr[i + 1]
             if 0 < tb - ta < 0.5:
                 add("vel", t, (pb - pa) / (tb - ta))
+                add("cvel", t, (cb - ca) / (tb - ta))
     gi = GIDX.get(gw[-2:]) if gw else None
     gs = -1.0 if gw and gw.startswith("-") else 1.0
     for x in sr:
@@ -128,7 +133,7 @@ def _figure(sr, rr, which, gw, t0, t1, t_start, nbins=600):
             if v[i - 1] is not None and v[i + 1] is not None:
                 out[i] = (v[i + 1] - v[i - 1]) / (2 * B)
         return out
-    aa, sa = deriv(m["vel"]), deriv(m["gyr"])
+    aa, sa, ca = deriv(m["vel"]), deriv(m["gyr"]), deriv(m["cvel"])
     r = lambda v, k: None if v is None else round(v, k)  # noqa: E731
     dif = lambda a, b, k: None if a is None or b is None else round(b - a, k)  # noqa: E731
     return {"t": [round(t0 + (i + 0.5) * B - t_start, 2) for i in range(n)],
@@ -138,6 +143,8 @@ def _figure(sr, rr, which, gw, t0, t1, t_start, nbins=600):
             "dvel": [dif(a, b, 3) for a, b in zip(m["vel"], m["gyr"])],
             "acc": [r(v, 1) for v in aa], "sacc": [r(v, 1) for v in sa],
             "dacc": [dif(a, b, 1) for a, b in zip(aa, sa)],
+            "cmd": [r(v, 4) for v in m["cmd"]], "cvel": [r(v, 3) for v in m["cvel"]],
+            "cacc": [r(v, 1) for v in ca], "ferr": [r(v, 4) for v in m["fe"]],
             "sacc_from": "the gyro's change (live); the result uses the accelerometer"}
 
 

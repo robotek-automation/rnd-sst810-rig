@@ -54,6 +54,16 @@ stopped too); the quick back-and-forth of a swing usually does not, the moves be
 delays of the gyro and the accelerometer against the axis are measured and listed, not judged
 (they include the serial link and the PLC's sampling).
 
+**How the axis follows its command** (the drive alone, no sensor; measured, not judged): the PLC
+logs the commanded position with every 10 ms sample, so the result lists per swing set (and for
+the moves between holds) the command's top speed and acceleration, the largest following error
+(command - axis), and at every end where the command stops: how far the axis runs past the end
+point (overshoot), how long until it stays within 0.01 deg of it, or that the next move began
+first. The figure draws the command beside the axis (tick **command**; the **Follow** pane is the
+following error). A smooth command with a rippling or ringing axis is the drive's tuning; the
+AKD faults (F439) when the following error passes its own limit (`PL.ERRFTHRESH`). Ringing faster
+than about 25 Hz does not show at 10 ms: the AKD's scope (Workbench) sees it.
+
 Only what the rig can prove is judged. The reference is real: the drive follows with small
 deviations and the PC's time stamps jitter by a few ms. So a swing is judged only up to 31 deg/s and
 110 deg/s2 (there the timing error stays under ~0.15 deg and the arm hardly bends); faster swings,
@@ -75,7 +85,7 @@ Ship roll cover all it does) and the Second axis (the sensor is turned by hand f
 | Quick check | 3 min | alive, right, plausible: before every session, for every new unit |
 | Static accuracy | 13 min | 0 .. +-30 deg in 10 deg steps up and down, 60 s each, within 0.1 deg; hysteresis |
 | Ship roll | 10 min | swings shaped like a ship's roll (10 and 20 deg at 10 s, 30 deg at 8 s, 20 deg at 12 s): angle, amplitude, gyro |
-| Acceleration stress | 3 min | the rig's fastest swings (400 deg/s2): the raw accelerometer is off by degrees, the angle 3 x less |
+| Acceleration stress | 3 min | fast swings (40 deg/s, 200 deg/s2; the axis allows 60 and 400 once the drive is tuned): the raw accelerometer is off by degrees, the angle 3 x less |
 | Second axis | 6 min | the same with the sensor turned 90 deg on the arm (its other angle) |
 | Endurance roll | 1 h | 15 deg at 10 s for an hour: no growing error, no stream stop |
 | Drift at +-15 deg | 24 h | 3 h at 0, 9 h at +15, 9 h at -15, 3 h at 0, logged as 1 s averages: drift and scale drift |
@@ -133,7 +143,9 @@ Then everything is on the **SST810 Rig** screen, and automatic:
 - The result (checks, plots, details) and the files are in Documents\SST810 Rig
   (rig-<date>.csv, sensor-<date>.csv with sensor-<date>.json = its frame counts, report-<date>.txt). The rig stays on and enabled after a
   test, ready for the next Start.
-- **Settings** (folded at the bottom): the PLC's address and the test editor.
+- **Settings** (folded at the bottom): the PLC's address and the test editor. A built-in test you
+  have not changed always takes the defaults of the installed version; one you saved in the editor
+  stays as you saved it.
 
 The reference is the drive's **actual** position (POSIN, the AKD's `PL.FB`), never the command,
 so the drive's lag does not count against the sensor. The axis' **speed** is taken from that
@@ -142,8 +154,8 @@ position (central difference over the PLC's own sample times), not from the driv
 logged (`vel_dps`) but not used.
 
 The axis is logged at the PLC's scan rate, every 10 ms: the PLC keeps its last 16 samples (each
-with its board time, a running count and the test's segment), and the UI, polling every 50 ms,
-logs each one once. The sensor is logged at its own 100 Hz: Windows' serial driver keeps the bytes
+with its board time, its following error, a running count and the test's segment), and the UI,
+polling every 50 ms, logs each one once, with its commanded position (`cmd_deg`). The sensor is logged at its own 100 Hz: Windows' serial driver keeps the bytes
 between reads, so none are lost while the UI waits; a frame's PC time is spread evenly over each
 read. Both logs carry this PC's clock; the PLC stamps every axis sample with the board's time, and the
 UI maps that to the PC's clock (the fastest poll of the last 10 s), so the poll's delay does not
@@ -153,7 +165,8 @@ land in the comparison. The remaining constant delay is measured as the latency.
 
 `ui/rigui/contract.py` is the one definition: holding registers 100..143 the UI writes
 (heartbeat, command, the plan), 200..227 the PLC writes (state, position, speed, board time,
-the sample count) and 230..309 its last 16 axis samples (5 words each).
+the sample count) and 230..309 its last 16 axis samples (5 words each: position, the low word
+of the board time, the following error in 0.0001 deg, the segment).
 `ui/tools/gen_project.py` writes them into `roboplc/project.json` as located globals
 (`--check` in the builds). Commands: 1 on, 2 off, 3 enable, 4 disable, 5 reference, 6 start,
 7 stop, 8 go to, 9 clear fault, 10 reset. The PLC refuses what it cannot do and says why.

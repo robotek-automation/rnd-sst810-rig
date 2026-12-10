@@ -380,6 +380,17 @@ function showReport(r) {
     mb.appendChild(tr);
   }
   $('measuredBox').hidden = !(r.measured || []).length;
+  const fol = r.follow || [];
+  $('followBox').hidden = !fol.length;
+  const fb = $('followRes').tBodies[0]; fb.innerHTML = '';
+  for (const g of fol) {
+    const tr = document.createElement('tr');
+    cell(tr, g.kind + (g.run ? ' ' + g.run : '')); cell(tr, fmt(g.vmax, 1)); cell(tr, fmt(g.amax, 0));
+    cell(tr, sfmt(g.ferr, 4)); cell(tr, g.ends || ''); cell(tr, g.ends ? fmt(g.overshoot, 4) : '');
+    cell(tr, g.settle_ms === null ? '' : fmt(g.settle_ms, 0)); cell(tr, g.ends ? g.unsettled : '', g.unsettled ? 'fail' : '');
+    cell(tr, g.rest_ms === null ? '' : fmt(g.rest_ms, 0));
+    fb.appendChild(tr);
+  }
   $('notes').innerHTML = '';
   for (const n of r.notes) { const li = document.createElement('li'); li.textContent = n; $('notes').appendChild(li); }
   $('info').textContent = Object.entries(r.info).map(([k, v]) => k.padEnd(24) + ' ' + v).join('\n');
@@ -388,18 +399,28 @@ function showReport(r) {
 }
 
 // ------------------------------------------------------------------ the figure: position, speed, acceleration
-// Three panes, each the axis (encoder), the sensor and their difference (right scale). Pos / Vel /
-// Acc / All pick a pane; each of the nine curves can be switched on or off. One choice for the
-// live figure and the result's, kept in this browser.
+// Four panes. Pos / Vel / Acc: the axis (encoder), the sensor, the drive's command, and the
+// sensor - axis difference (right scale). Follow: the following error, command - axis. The buttons
+// pick a pane; each curve can be switched on or off. One choice for the live figure and the
+// result's, kept in this browser. The command is off at first: tick it to see whether the drive
+// follows (stops where the command stops, without overshoot or ringing).
+const C_AXIS = '#e6edf3', C_SENSOR = '#4aa3ff', C_DIFF = '#ff6b5b', C_CMD = '#f2c94c';
 const PANES = [
-  {id: 'pos', name: 'Pos', unit: 'deg', keys: [['axis', 'axis'], ['sensor', 'sensor'], ['diff', 'difference']]},
-  {id: 'vel', name: 'Vel', unit: 'deg/s', keys: [['vel', 'axis'], ['gyro', 'sensor (gyro)'], ['dvel', 'difference']]},
-  {id: 'acc', name: 'Acc', unit: 'deg/s\u00b2', keys: [['acc', 'axis'], ['sacc', 'sensor'], ['dacc', 'difference']]},
+  {id: 'pos', name: 'Pos', unit: 'deg', keys: [['axis', 'axis', C_AXIS], ['sensor', 'sensor', C_SENSOR],
+    ['cmd', 'command', C_CMD], ['diff', 'difference', C_DIFF, 'right']]},
+  {id: 'vel', name: 'Vel', unit: 'deg/s', keys: [['vel', 'axis', C_AXIS], ['gyro', 'sensor (gyro)', C_SENSOR],
+    ['cvel', 'command', C_CMD], ['dvel', 'difference', C_DIFF, 'right']]},
+  {id: 'acc', name: 'Acc', unit: 'deg/s\u00b2', keys: [['acc', 'axis', C_AXIS], ['sacc', 'sensor', C_SENSOR],
+    ['cacc', 'command', C_CMD], ['dacc', 'difference', C_DIFF, 'right']]},
+  {id: 'fol', name: 'Follow', unit: 'deg', keys: [['ferr', 'following error (command \u2212 axis)', C_CMD]]},
 ];
-const COLORS = ['#e6edf3', '#4aa3ff', '#ff6b5b'];
+const OFF_FIRST = ['cmd', 'cvel', 'cacc', 'ferr'];
 let show = (() => {
-  try { const v = JSON.parse(localStorage.getItem('rigShow')); if (v && typeof v === 'object') return v; } catch (e) { /* default */ }
-  const o = {}; PANES.forEach((p) => p.keys.forEach(([k]) => { o[k] = true; })); return o;
+  let v = null;
+  try { v = JSON.parse(localStorage.getItem('rigShow')); } catch (e) { /* default */ }
+  const o = v && typeof v === 'object' ? v : {};
+  PANES.forEach((p) => p.keys.forEach(([k]) => { if (!(k in o)) o[k] = !OFF_FIRST.includes(k); }));
+  return o;
 })();
 const figures = [];
 
@@ -420,13 +441,13 @@ function makeFigure(el) {
     const g = document.createElement('span');
     g.className = 'figgroup';
     g.appendChild(document.createTextNode(p.name + ':'));
-    p.keys.forEach(([k, label], i) => {
+    p.keys.forEach(([k, label, color]) => {
       const l = document.createElement('label');
       const c = document.createElement('input');
       c.type = 'checkbox';
       c.onchange = () => { show[k] = c.checked; localStorage.setItem('rigShow', JSON.stringify(show)); figures.forEach((f) => f.redraw()); };
       boxes[k] = c;
-      const sw = document.createElement('i'); sw.style.background = COLORS[i];
+      const sw = document.createElement('i'); sw.style.background = color;
       l.appendChild(c); l.appendChild(sw); l.appendChild(document.createTextNode(label));
       g.appendChild(l);
     });
@@ -445,14 +466,16 @@ function makeFigure(el) {
       PANES.forEach((p) => p.keys.forEach(([k]) => { boxes[k].checked = !!show[k]; }));
       if (!data) return;
       PANES.forEach((p) => {
-        const [a, s, d] = p.keys.map(([k]) => k);
-        const on = p.keys.some(([k]) => show[k]);
+        const on = p.keys.some(([k]) => show[k] && data[k]);
         cvs[p.id].hidden = !on;
         if (!on) return;
         const left = [];
-        if (show[a]) left.push({y: data[a] || [], color: COLORS[0], label: 'axis (' + p.unit + ')'});
-        if (show[s]) left.push({y: data[s] || [], color: COLORS[1], label: p.keys[1][1] + ' (' + p.unit + ')'});
-        const right = show[d] ? {y: data[d] || [], color: COLORS[2], label: 'difference (' + p.unit + ', right scale)'} : null;
+        let right = null;
+        for (const [k, label, color, side] of p.keys) {
+          if (!show[k] || !data[k]) continue;
+          const l = {y: data[k], color, label: label + ' (' + p.unit + (side ? ', right scale)' : ')')};
+          if (side) right = l; else left.push(l);
+        }
         chart(cvs[p.id], data.t, left, right);
       });
       note.textContent = data.sacc_from ? 'Sensor acceleration: ' + data.sacc_from + '.' : '';

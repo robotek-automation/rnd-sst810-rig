@@ -86,10 +86,11 @@ def load_rig(path):
                 continue
             smp = r.get("smp")
             rows.append({"t": t, "act": int(r["act"]), "run": int(r["run"]), "seq": int(r["seq"]),
-                         "target": float(r["target_deg"]), "pos": float(r["pos_deg"]),
+                         "target": float(r["target_deg"]), "pos": float(r["pos_deg"]), "cmd": float(r["cmd_deg"]),
                          "vel_drive": float(r["vel_dps"]), "smp": int(smp) if smp not in (None, "") else None})
     rows.sort(key=lambda r: r["t"])
     axis_speed(rows)
+    _central(rows, "cmd", "cvel")
     return rows
 
 
@@ -198,7 +199,7 @@ def segments(rig):
 def analyse(rig, sensor, check):
     """rig: load_rig(); sensor: load_sensor(); check: config 'check'. Returns the report dict."""
     rep = {"ok": True, "verdict": "", "checks": [], "measured": [], "holds": [], "swings": [], "long_holds": [],
-           "notes": [], "info": {}, "plot": None}
+           "follow": [], "notes": [], "info": {}, "plot": None}
 
     def chk(name, passed, value, limit, why=""):
         rep["checks"].append({"name": name, "result": passed, "value": value, "limit": limit, "why": why})
@@ -652,6 +653,10 @@ def analyse(rig, sensor, check):
         acc_fit = _motion_checks(rig, ser, ang_col, sign, holds, swings, alpha if swings else _alpha(rig),
                                  acc_tilt, check, chk, measured, rep)
 
+    # ---- does the drive follow its command? (the axis alone: no sensor in it)
+    if not avg:
+        _follow_report(rig, rep, measured)
+
     rep["info"]["holds"] = len(rep["holds"])
     rep["info"]["swings"] = len(rep["swings"])
     rep["ok"] = all(c["result"] for c in rep["checks"])
@@ -1054,7 +1059,10 @@ def _plot(rig, ser, ang_col, sign, offset, tau, gyro, acc_fit=None, n=1500):
     step = max(1, len(rig) // n)
     t0 = rig[0]["t"]
     p = {"t": [], "axis": [], "sensor": [], "err": [], "vel": [], "gyro": [], "dvel": [],
-         "acc": [], "sacc": [], "dacc": [], "act": [], "sacc_from": ""}
+         "acc": [], "sacc": [], "dacc": [], "cmd": [], "cvel": [], "cacc": [], "ferr": [], "act": [],
+         "sacc_from": ""}
+    if "_cacc" not in rig[len(rig) // 2]:
+        _central(rig, "cvel", "_cacc")
     alpha = acc_fit["alpha"] if acc_fit else _alpha(rig)
     if acc_fit and acc_fit["r"] > 0.005:
         p["sacc_from"] = "accelerometer sideways / r (r = %.3f m)" % acc_fit["r"]
@@ -1090,8 +1098,126 @@ def _plot(rig, ser, ang_col, sign, offset, tau, gyro, acc_fit=None, n=1500):
         p["acc"].append(None if al is None else round(al, 2))
         p["sacc"].append(None if sa is None else round(sa, 2))
         p["dacc"].append(None if al is None or sa is None else round(sa - al, 2))
+        p["cmd"].append(round(r["cmd"], 4))
+        p["cvel"].append(round(r["cvel"], 3))
+        p["cacc"].append(round(r.get("_cacc") or 0.0, 2))
+        p["ferr"].append(round(r["cmd"] - r["pos"], 4))
         p["act"].append(r["act"])
     return p
+
+
+SETTLE_DEG = 0.01      # an axis within this of its end point has settled (its encoder noise: ~0.004 deg)
+
+
+def _follow(rig):
+    """How the drive follows its command, from the commanded position the PLC logs with every
+    10 ms sample. Per group (each swing set; the moves between holds; the holds): the command's
+    largest speed and acceleration, the largest following error (command - axis), and at every
+    end where the command stops after a stroke of 0.5 deg or more: how far the axis runs past the
+    end point (overshoot), how long until it stays within SETTLE_DEG of it (settle), or that the
+    next move began first (not settled). None for a log not sampled every 10 ms."""
+    n = len(rig)
+    if n < 50:
+        return None
+    dts = sorted(rig[i + 1]["t"] - rig[i]["t"] for i in range(0, n - 1, max(1, n // 500)))
+    if dts[len(dts) // 2] > 0.03:
+        return None
+    _central(rig, "cvel", "_cacc")
+    groups = {}
+
+    def grp(r):
+        key = ("swing set", r["run"]) if r["act"] == 3 else ("moves", 0) if r["act"] == 1 else ("holds", 0)
+        g = groups.get(key)
+        if g is None:
+            g = groups[key] = {"kind": key[0], "run": key[1] if key[0] == "swing set" else None, "vmax": 0.0,
+                               "amax": 0.0, "ferr": 0.0, "ferr_t": None, "ends": 0, "overshoot": 0.0,
+                               "settle_ms": None, "unsettled": 0, "rest_ms": []}
+        return g
+    for r in rig:
+        g = grp(r)
+        g["vmax"] = max(g["vmax"], abs(r["cvel"]))
+        g["amax"] = max(g["amax"], abs(r.get("_cacc") or 0.0))
+        fe = r["cmd"] - r["pos"]
+        if abs(fe) > abs(g["ferr"]):
+            g["ferr"], g["ferr_t"] = fe, r["t"]
+    # the command as logged = axis + following error in 0.0001 deg steps: at rest it wobbles by
+    # up to 0.0001 deg, so it moves when it changes by more than 0.0002 deg in a sample
+    moving = [False] + [abs(rig[i]["cmd"] - rig[i - 1]["cmd"]) > 2e-4 for i in range(1, n)]
+    start = rig[0]["cmd"]
+    i = 1
+    while i < n:
+        if not (moving[i - 1] and not moving[i]):
+            i += 1
+            continue
+        j = i - 1                       # the command reached its end point here
+        m = i
+        while m < n and not moving[m]:
+            m += 1                      # [j, m): the command rests at e
+        e = rig[j]["cmd"]
+        if abs(e - start) >= 0.5 and rig[j]["act"] in (1, 3):
+            d = 1.0 if e > start else -1.0
+            g = grp(rig[j])
+            g["ends"] += 1
+            win = rig[j:m]
+            g["overshoot"] = max(g["overshoot"], max(d * (r["pos"] - e) for r in win))
+            g["rest_ms"].append((win[-1]["t"] - rig[j]["t"]) * 1000.0)
+            out = [k for k, r in enumerate(win) if abs(r["pos"] - e) > SETTLE_DEG]
+            if out and out[-1] == len(win) - 1 and m < n:
+                g["unsettled"] += 1     # still off the end point when the next move began
+            elif out and out[-1] < len(win) - 1:
+                ms = (win[out[-1] + 1]["t"] - rig[j]["t"]) * 1000.0
+                g["settle_ms"] = ms if g["settle_ms"] is None else max(g["settle_ms"], ms)
+            elif not out:
+                g["settle_ms"] = g["settle_ms"] or 0.0
+        start = e
+        i = m
+    order = {"holds": 0, "moves": 1, "swing set": 2}
+    out = []
+    for g in sorted(groups.values(), key=lambda g: (order[g["kind"]], g["run"] or 0)):
+        rest = sorted(g.pop("rest_ms"))
+        g["rest_ms"] = fnum(rest[len(rest) // 2], 0) if rest else None
+        for k, nd in (("vmax", 1), ("amax", 0), ("ferr", 4), ("overshoot", 4)):
+            g[k] = fnum(g[k], nd)
+        g["settle_ms"] = fnum(g["settle_ms"], 0) if g["settle_ms"] is not None else None
+        g.pop("ferr_t")
+        out.append(g)
+    return out
+
+
+def _follow_report(rig, rep, measured):
+    fol = _follow(rig)
+    if not fol:
+        return
+    rep["follow"] = fol
+    mv = [g for g in fol if g["kind"] != "holds"]
+    hd = [g for g in fol if g["kind"] == "holds"]
+    if not mv:
+        return
+    w = max(mv, key=lambda g: abs(g["ferr"]))
+    name = "swing set %d" % w["run"] if w["kind"] == "swing set" else "the moves between holds"
+    measured("Following error", "largest %+.3f deg (%s: %g deg/s, %g deg/s2)%s" % (
+        w["ferr"], name, w["vmax"], w["amax"],
+        "; at rest at most %.4f deg" % abs(hd[0]["ferr"]) if hd else ""),
+        "the commanded minus the actual position, every 10 ms. The AKD faults (F439) when it passes "
+        "the drive's own limit (PL.ERRFTHRESH): compare the two")
+    ends = sum(g["ends"] for g in mv)
+    if ends:
+        o = max(mv, key=lambda g: g["overshoot"])
+        measured("Overshoot at the ends", "largest %.4f deg past the end point (%d ends)" % (o["overshoot"], ends),
+                 "how far the axis runs on past where its command stopped. Ringing, or a loose position "
+                 "loop, shows here; a well-tuned drive stays within its encoder noise (~0.004 deg)")
+        uns = sum(g["unsettled"] for g in mv)
+        st = [g["settle_ms"] for g in mv if g["settle_ms"] is not None]
+        rest = [g["rest_ms"] for g in mv if g["rest_ms"] is not None]
+        if uns:
+            val = "%d of %d ends still more than %g deg off when the next move began (the command rests " \
+                  "about %g ms at an end)" % (uns, ends, SETTLE_DEG, min(rest) if rest else 0)
+        else:
+            val = "every end within %g deg after at most %g ms" % (SETTLE_DEG, max(st) if st else 0)
+        measured("Settling at the ends", val,
+                 "the time from the command's stop until the axis stays within %g deg of the end point. "
+                 "Seen every 10 ms: ringing faster than ~25 Hz does not show; the AKD's scope sees it"
+                 % SETTLE_DEG)
 
 
 def _pos_at(rig, t, _cache={}):
@@ -1137,6 +1263,14 @@ def report_text(rep, rig_name, sensor_name):
                 d(s.get("cross_p99"), "%.3f"), d(s.get("drift"), "%+.3f"), d(s["rate_p99"], "%.2f"),
                 d(s["acc_tilt_p99"], "%.3f"), "not judged (fast)" if s["pass"] is None else
                 "PASS" if s["pass"] else "FAIL"))
+    if rep.get("follow"):
+        L += ["", "How the axis follows its command (every 10 ms; following error = command - axis, deg):",
+              "  what          cmd vmax  cmd amax  follow err  ends  overshoot  settle ms  not settled  rest ms"]
+        d = lambda v, f: "-" if v is None else f % v  # noqa: E731
+        for g in rep["follow"]:
+            L.append("  %-12s  %8.1f  %8.0f  %+10.4f  %4d  %9.4f  %9s  %11d  %7s" % (
+                g["kind"] + (" %d" % g["run"] if g["run"] else ""), g["vmax"], g["amax"], g["ferr"], g["ends"],
+                g["overshoot"], d(g["settle_ms"], "%.0f"), g["unsettled"], d(g["rest_ms"], "%.0f")))
     if rep.get("long_holds"):
         L += ["", "Long holds (sensor - axis, 10-minute means, deg):"]
         for x in rep["long_holds"]:

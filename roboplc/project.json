@@ -920,19 +920,19 @@
             },
             "location": "%QW232",
             "initialValue": null,
-            "documentation": "ring slot 0: board time of the sample, ms, DINT low word (:502 register 232)",
+            "documentation": "ring slot 0: board time of the sample, ms, low 16 bits (:502 register 232)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
           {
-            "name": "S_R00_TMS_HI",
+            "name": "S_R00_FERR",
             "type": {
               "definition": "base-type",
               "value": "INT"
             },
             "location": "%QW233",
             "initialValue": null,
-            "documentation": "ring slot 0: board time, DINT high word (:502 register 233)",
+            "documentation": "ring slot 0: following error = commanded - axis position, 0.0001 deg (held at +-3.2767 deg) (:502 register 233)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
@@ -980,19 +980,19 @@
             },
             "location": "%QW237",
             "initialValue": null,
-            "documentation": "ring slot 1: board time of the sample, ms, DINT low word (:502 register 237)",
+            "documentation": "ring slot 1: board time of the sample, ms, low 16 bits (:502 register 237)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
           {
-            "name": "S_R01_TMS_HI",
+            "name": "S_R01_FERR",
             "type": {
               "definition": "base-type",
               "value": "INT"
             },
             "location": "%QW238",
             "initialValue": null,
-            "documentation": "ring slot 1: board time, DINT high word (:502 register 238)",
+            "documentation": "ring slot 1: following error = commanded - axis position, 0.0001 deg (held at +-3.2767 deg) (:502 register 238)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
@@ -1040,19 +1040,19 @@
             },
             "location": "%QW242",
             "initialValue": null,
-            "documentation": "ring slot 2: board time of the sample, ms, DINT low word (:502 register 242)",
+            "documentation": "ring slot 2: board time of the sample, ms, low 16 bits (:502 register 242)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
           {
-            "name": "S_R02_TMS_HI",
+            "name": "S_R02_FERR",
             "type": {
               "definition": "base-type",
               "value": "INT"
             },
             "location": "%QW243",
             "initialValue": null,
-            "documentation": "ring slot 2: board time, DINT high word (:502 register 243)",
+            "documentation": "ring slot 2: following error = commanded - axis position, 0.0001 deg (held at +-3.2767 deg) (:502 register 243)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
@@ -1100,19 +1100,19 @@
             },
             "location": "%QW247",
             "initialValue": null,
-            "documentation": "ring slot 3: board time of the sample, ms, DINT low word (:502 register 247)",
+            "documentation": "ring slot 3: board time of the sample, ms, low 16 bits (:502 register 247)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
           {
-            "name": "S_R03_TMS_HI",
+            "name": "S_R03_FERR",
             "type": {
               "definition": "base-type",
               "value": "INT"
             },
             "location": "%QW248",
             "initialValue": null,
-            "documentation": "ring slot 3: board time, DINT high word (:502 register 248)",
+            "documentation": "ring slot 3: following error = commanded - axis position, 0.0001 deg (held at +-3.2767 deg) (:502 register 248)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
@@ -1160,19 +1160,19 @@
             },
             "location": "%QW252",
             "initialValue": null,
-            "documentation": "ring slot 4: board time of the sample, ms, DINT low word (:502 register 252)",
+            "documentation": "ring slot 4: board time of the sample, ms, low 16 bits (:502 register 252)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
           {
-            "name": "S_R04_TMS_HI",
+            "name": "S_R04_FERR",
             "type": {
               "definition": "base-type",
               "value": "INT"
             },
             "location": "%QW253",
             "initialValue": null,
-            "documentation": "ring slot 4: board time, DINT high word (:502 register 253)",
+            "documentation": "ring slot 4: following error = commanded - axis position, 0.0001 deg (held at +-3.2767 deg) (:502 register 253)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
@@ -1220,19 +1220,19 @@
             },
             "location": "%QW257",
             "initialValue": null,
-            "documentation": "ring slot 5: board time of the sample, ms, DINT low word (:502 register 257)",
+            "documentation": "ring slot 5: board time of the sample, ms, low 16 bits (:502 register 257)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
           {
-            "name": "S_R05_TMS_HI",
+            "name": "S_R05_FERR",
             "type": {
               "definition": "base-type",
               "value": "INT"
             },
             "location": "%QW258",
             "initialValue": null,
-            "documentation": "ring slot 5: board time, DINT high word (:502 register 258)",
+            "documentation": "ring slot 5: following error = commanded - axis position, 0.0001 deg (held at +-3.2767 deg) (:502 register 258)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
@@ -1280,19 +1280,19 @@
             },
             "location": "%QW262",
             "initialValue": null,
-            "documentation": "ring slot 6: board time of the sample, ms, DINT low word (:502 register 262)",
+            "documentation": "ring slot 6: board time of the sample, ms, low 16 bits (:502 register 262)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
           {
-            "name": "S_R06_TMS_HI",
+            "name": "S_R06_FERR",
             "type": {
               "definition": "base-type",
               "value": "INT"
             },
             "location": "%QW263",
             "initialValue": null,
-            "documentation": "ring slot 6: board time, DINT high word (:502 register 263)",
+            "documentation": "ring slot 6: following error = commanded - axis position, 0.0001 deg (held at +-3.2767 deg) (:502 register 263)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
@@ -1340,19 +1340,19 @@
             },
             "location": "%QW267",
             "initialValue": null,
-            "documentation": "ring slot 7: board time of the sample, ms, DINT low word (:502 register 267)",
+            "documentation": "ring slot 7: board time of the sample, ms, low 16 bits (:502 register 267)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
           {
-            "name": "S_R07_TMS_HI",
+            "name": "S_R07_FERR",
             "type": {
               "definition": "base-type",
               "value": "INT"
             },
             "location": "%QW268",
             "initialValue": null,
-            "documentation": "ring slot 7: board time, DINT high word (:502 register 268)",
+            "documentation": "ring slot 7: following error = commanded - axis position, 0.0001 deg (held at +-3.2767 deg) (:502 register 268)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
@@ -1400,19 +1400,19 @@
             },
             "location": "%QW272",
             "initialValue": null,
-            "documentation": "ring slot 8: board time of the sample, ms, DINT low word (:502 register 272)",
+            "documentation": "ring slot 8: board time of the sample, ms, low 16 bits (:502 register 272)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
           {
-            "name": "S_R08_TMS_HI",
+            "name": "S_R08_FERR",
             "type": {
               "definition": "base-type",
               "value": "INT"
             },
             "location": "%QW273",
             "initialValue": null,
-            "documentation": "ring slot 8: board time, DINT high word (:502 register 273)",
+            "documentation": "ring slot 8: following error = commanded - axis position, 0.0001 deg (held at +-3.2767 deg) (:502 register 273)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
@@ -1460,19 +1460,19 @@
             },
             "location": "%QW277",
             "initialValue": null,
-            "documentation": "ring slot 9: board time of the sample, ms, DINT low word (:502 register 277)",
+            "documentation": "ring slot 9: board time of the sample, ms, low 16 bits (:502 register 277)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
           {
-            "name": "S_R09_TMS_HI",
+            "name": "S_R09_FERR",
             "type": {
               "definition": "base-type",
               "value": "INT"
             },
             "location": "%QW278",
             "initialValue": null,
-            "documentation": "ring slot 9: board time, DINT high word (:502 register 278)",
+            "documentation": "ring slot 9: following error = commanded - axis position, 0.0001 deg (held at +-3.2767 deg) (:502 register 278)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
@@ -1520,19 +1520,19 @@
             },
             "location": "%QW282",
             "initialValue": null,
-            "documentation": "ring slot 10: board time of the sample, ms, DINT low word (:502 register 282)",
+            "documentation": "ring slot 10: board time of the sample, ms, low 16 bits (:502 register 282)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
           {
-            "name": "S_R10_TMS_HI",
+            "name": "S_R10_FERR",
             "type": {
               "definition": "base-type",
               "value": "INT"
             },
             "location": "%QW283",
             "initialValue": null,
-            "documentation": "ring slot 10: board time, DINT high word (:502 register 283)",
+            "documentation": "ring slot 10: following error = commanded - axis position, 0.0001 deg (held at +-3.2767 deg) (:502 register 283)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
@@ -1580,19 +1580,19 @@
             },
             "location": "%QW287",
             "initialValue": null,
-            "documentation": "ring slot 11: board time of the sample, ms, DINT low word (:502 register 287)",
+            "documentation": "ring slot 11: board time of the sample, ms, low 16 bits (:502 register 287)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
           {
-            "name": "S_R11_TMS_HI",
+            "name": "S_R11_FERR",
             "type": {
               "definition": "base-type",
               "value": "INT"
             },
             "location": "%QW288",
             "initialValue": null,
-            "documentation": "ring slot 11: board time, DINT high word (:502 register 288)",
+            "documentation": "ring slot 11: following error = commanded - axis position, 0.0001 deg (held at +-3.2767 deg) (:502 register 288)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
@@ -1640,19 +1640,19 @@
             },
             "location": "%QW292",
             "initialValue": null,
-            "documentation": "ring slot 12: board time of the sample, ms, DINT low word (:502 register 292)",
+            "documentation": "ring slot 12: board time of the sample, ms, low 16 bits (:502 register 292)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
           {
-            "name": "S_R12_TMS_HI",
+            "name": "S_R12_FERR",
             "type": {
               "definition": "base-type",
               "value": "INT"
             },
             "location": "%QW293",
             "initialValue": null,
-            "documentation": "ring slot 12: board time, DINT high word (:502 register 293)",
+            "documentation": "ring slot 12: following error = commanded - axis position, 0.0001 deg (held at +-3.2767 deg) (:502 register 293)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
@@ -1700,19 +1700,19 @@
             },
             "location": "%QW297",
             "initialValue": null,
-            "documentation": "ring slot 13: board time of the sample, ms, DINT low word (:502 register 297)",
+            "documentation": "ring slot 13: board time of the sample, ms, low 16 bits (:502 register 297)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
           {
-            "name": "S_R13_TMS_HI",
+            "name": "S_R13_FERR",
             "type": {
               "definition": "base-type",
               "value": "INT"
             },
             "location": "%QW298",
             "initialValue": null,
-            "documentation": "ring slot 13: board time, DINT high word (:502 register 298)",
+            "documentation": "ring slot 13: following error = commanded - axis position, 0.0001 deg (held at +-3.2767 deg) (:502 register 298)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
@@ -1760,19 +1760,19 @@
             },
             "location": "%QW302",
             "initialValue": null,
-            "documentation": "ring slot 14: board time of the sample, ms, DINT low word (:502 register 302)",
+            "documentation": "ring slot 14: board time of the sample, ms, low 16 bits (:502 register 302)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
           {
-            "name": "S_R14_TMS_HI",
+            "name": "S_R14_FERR",
             "type": {
               "definition": "base-type",
               "value": "INT"
             },
             "location": "%QW303",
             "initialValue": null,
-            "documentation": "ring slot 14: board time, DINT high word (:502 register 303)",
+            "documentation": "ring slot 14: following error = commanded - axis position, 0.0001 deg (held at +-3.2767 deg) (:502 register 303)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
@@ -1820,19 +1820,19 @@
             },
             "location": "%QW307",
             "initialValue": null,
-            "documentation": "ring slot 15: board time of the sample, ms, DINT low word (:502 register 307)",
+            "documentation": "ring slot 15: board time of the sample, ms, low 16 bits (:502 register 307)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },
           {
-            "name": "S_R15_TMS_HI",
+            "name": "S_R15_FERR",
             "type": {
               "definition": "base-type",
               "value": "INT"
             },
             "location": "%QW308",
             "initialValue": null,
-            "documentation": "ring slot 15: board time, DINT high word (:502 register 308)",
+            "documentation": "ring slot 15: following error = commanded - axis position, 0.0001 deg (held at +-3.2767 deg) (:502 register 308)",
             "debug": false,
             "group": "GVL_UI_OUT"
           },

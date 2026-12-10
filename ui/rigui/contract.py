@@ -71,6 +71,8 @@ UI_OUT = [
 ]
 # The last N_RING axis samples (one per PLC scan, 10 ms): the UI reads them all at every poll
 # (50 ms) and logs each new one, so no sample is lost while a poll is up to N_RING scans late.
+# A slot keeps the low word of its board time (the UI takes the rest from S_TMS, at most N_RING
+# scans newer) and the following error, so the commanded position is known at every sample too.
 N_RING = 16
 RING_BASE = 230
 RING_W = 5      # words per slot
@@ -79,8 +81,8 @@ for i in range(N_RING):
     UI_OUT += [
         ("S_R%02d_POS_LO" % i, b, "ring slot %d: axis position, micro-deg, DINT low word" % i),
         ("S_R%02d_POS_HI" % i, b + 1, "ring slot %d: axis position, DINT high word" % i),
-        ("S_R%02d_TMS_LO" % i, b + 2, "ring slot %d: board time of the sample, ms, DINT low word" % i),
-        ("S_R%02d_TMS_HI" % i, b + 3, "ring slot %d: board time, DINT high word" % i),
+        ("S_R%02d_TMS_LO" % i, b + 2, "ring slot %d: board time of the sample, ms, low 16 bits" % i),
+        ("S_R%02d_FERR" % i, b + 3, "ring slot %d: following error = commanded - axis position, 0.0001 deg (held at +-3.2767 deg)" % i),
         ("S_R%02d_SEG" % i, b + 4, "ring slot %d: the test's segment at that sample: S_RUN * 4 + S_ACT" % i),
     ]
 OUT_BASE = 200

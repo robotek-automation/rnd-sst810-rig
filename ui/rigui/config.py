@@ -67,11 +67,12 @@ TESTS = [
      "plan": _plan([0], 30, [_ship(10.0, 10, 10), _ship(20.0, 10, 10), _ship(30.0, 8, 10), _ship(20.0, 12, 10)], 60),
      "check": {}},
     {"id": "stress", "name": "Acceleration stress", "log": "full",
-     "about": "The fastest swings the rig allows (60 deg/s, 400 deg/s2): the sideways acceleration at the "
-              "sensor (lever arm x angular acceleration) throws the raw accelerometer's tilt off by degrees; "
-              "the sensor's angle must be off by 3 x less. Too fast to judge the angle itself on this rig.",
-     "plan": _plan([0], 20, [_sw(True, 5.0, 40.0, 400, 10), _sw(True, 10.0, 60.0, 400, 10),
-                             _sw(True, 20.0, 60.0, 400, 6), _sw(True, 30.0, 60.0, 400, 4)], 30),
+     "about": "Fast swings (up to 40 deg/s, 200 deg/s2): the sideways acceleration at the sensor (lever arm "
+              "x angular acceleration) throws the raw accelerometer's tilt off by degrees; the sensor's angle "
+              "must be off by 3 x less. Too fast to judge the angle itself on this rig. The axis allows "
+              "60 deg/s and 400 deg/s2: raise them here once the drive is tuned for it.",
+     "plan": _plan([0], 20, [_sw(True, 5.0, 30.0, 200, 10), _sw(True, 10.0, 40.0, 200, 10),
+                             _sw(True, 20.0, 40.0, 200, 6), _sw(True, 30.0, 40.0, 200, 4)], 30),
      "check": {"accel_reject": True}},
     {"id": "axis2", "name": "Second axis (sensor turned 90 deg)", "log": "full", "in_all": False,
      "about": "Turn the sensor 90 deg on the arm first, so its other angle turns with the shaft. Holds "
@@ -117,6 +118,35 @@ DEFAULTS = {
 }
 
 
+BUILTIN = {t["id"]: t for t in TESTS}
+PAGE_KEYS = ("minutes", "edited")      # added for the page, not part of a test
+
+
+def _same(a, b):
+    na = {k: v for k, v in a.items() if k not in PAGE_KEYS}
+    nb = {k: v for k, v in b.items() if k not in PAGE_KEYS}
+    na["in_all"], nb["in_all"] = in_all(a), in_all(b)
+    return na == nb
+
+
+def _in_force(saved):
+    """The saved tests -> the tests in force. A built-in test not edited in the test editor is
+    always this version's (so new defaults reach every PC); an edited one ("edited") and the
+    user's own tests stay as saved; a deleted built-in stays deleted."""
+    return [copy.deepcopy(BUILTIN[t["id"]]) if t.get("id") in BUILTIN and not t.get("edited") else t
+            for t in saved]
+
+
+def _mark(tests):
+    """A built-in test that differs from this version's is "edited" (kept as saved from now on)."""
+    for t in tests:
+        b = BUILTIN.get(t.get("id"))
+        if b is not None and not _same(t, b):
+            t["edited"] = True
+        else:
+            t.pop("edited", None)
+
+
 def _merge(base, over):
     out = copy.deepcopy(base)
     for k, v in (over or {}).items():
@@ -139,12 +169,16 @@ class Config:
             except (OSError, ValueError):
                 data = {}
         self.data = _merge(DEFAULTS, data)
+        if isinstance(data.get("tests"), list):
+            self.data["tests"] = _in_force(data["tests"])
 
     def get(self):
         with self.lock:
             return copy.deepcopy(self.data)
 
     def update(self, part):
+        if "tests" in part:
+            _mark(part["tests"])
         with self.lock:
             self.data = _merge(self.data, part)
             if self.path:

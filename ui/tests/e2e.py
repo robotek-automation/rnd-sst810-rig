@@ -150,6 +150,8 @@ def main():
                 if lt["trace"]:
                     seen["trace"] = max(seen["trace"], len(lt["trace"]["t"]))
                     seen["vel"] = max(seen.get("vel", 0), sum(1 for v in lt["trace"]["gyro"] if v is not None))
+                    seen["cvel"] = max(seen.get("cvel", 0), sum(1 for v in lt["trace"]["cvel"] if v))
+                    seen["ferr"] = max(seen.get("ferr", 0.0), max(abs(v) for v in lt["trace"]["ferr"] if v is not None))
             return f["state"] == "done"
         j = wait_all(watch, 180, "the result")
         f = j["flow"]
@@ -160,6 +162,8 @@ def main():
         assert any("enabling" in x for x in seen["steps"]), seen
         assert not j["rig"]["homed"] and j["rig"]["enabled"], j["rig"]
         assert seen["rows"] >= 4 and seen["trace"] > 50 and seen.get("vel", 0) > 50, seen
+        # the simulator's axis runs 2 ms behind its command: up to 0.06 deg at 30 deg/s
+        assert seen["cvel"] > 20 and 0.005 < seen["ferr"] < 0.1, seen
         print("ok  never referenced; live table %d holds judged live, plot %d points" % (seen["rows"], seen["trace"]))
         rep = http("/api/flow/report")
         names = [c["name"] for c in rep["checks"]]
@@ -175,8 +179,17 @@ def main():
         assert all(h.get("creep") is not None for h in rep["holds"]), rep["holds"]
         meas = [m["name"] for m in rep["measured"]]
         for need in ("Latency", "Fast swings: angle", "Other angle while swinging", "Gyro delay vs the encoder",
-                     "Accelerometer delay vs the encoder"):
+                     "Accelerometer delay vs the encoder", "Following error", "Overshoot at the ends",
+                     "Settling at the ends"):
             assert need in meas, (need, meas)
+        fol = {(g["kind"], g["run"]): g for g in rep["follow"]}
+        sets = [g for g in rep["follow"] if g["kind"] == "swing set"]
+        assert len(sets) == 2 and all(g["ends"] >= 4 for g in sets), rep["follow"]
+        assert all(0.005 < abs(g["ferr"]) < 0.1 for g in sets), sets
+        assert abs(fol[("holds", None)]["ferr"]) < 0.001, fol
+        for m in rep["measured"]:
+            if m["name"] in ("Following error", "Overshoot at the ends", "Settling at the ends"):
+                print("    %-32s %s" % (m["name"], m["value"]))
         assert [x["judged"] for x in rep["swings"]] == [True, False], rep["swings"]   # 10 deg/s ok, 200 deg/s2 not
         assert rep["info"]["test"] == "E2E short", rep["info"]
         fails = [c["name"] for c in rep["checks"] if not c["result"]]
@@ -187,7 +200,8 @@ def main():
             if c["name"] in ("Gyro adds up", "Angle vs its own gyro", "Filter lag", "Accelerometer follows the motion"):
                 print("    %-32s %s  %s" % (c["name"], "PASS" if c["result"] else "FAIL", c["value"]))
         pl = rep["plot"]
-        assert all(len(pl[k]) == len(pl["t"]) for k in ("vel", "gyro", "dvel", "acc", "sacc", "dacc")), pl.keys()
+        assert all(len(pl[k]) == len(pl["t"]) for k in ("vel", "gyro", "dvel", "acc", "sacc", "dacc",
+                                                         "cmd", "cvel", "cacc", "ferr")), pl.keys()
         assert sum(1 for v in pl["sacc"] if v is not None) > len(pl["t"]) // 2, pl["sacc_from"]
         if not f["run"]["ok"]:
             print(json.dumps({k: rep[k] for k in ("checks", "notes", "info")}, indent=1))
@@ -202,7 +216,11 @@ def main():
         med = sorted(dts)[len(dts) // 2]
         smp = [r["smp"] for r in rig]
         assert 0.008 <= med <= 0.012 and all(((b - a) & 0xFFFF) == 1 for a, b in zip(smp, smp[1:])), (med, smp[:20])
-        print("ok  rig log: %d rows, median %.0f ms apart, every PLC sample (count without a gap)" % (len(rig), 1000 * med))
+        # the command with every sample: the simulator's following error is its speed x 2 ms
+        fe = [(r["cmd"] - r["pos"], r["cvel"] * 0.002) for r in rig if abs(r["cvel"]) > 2]
+        assert len(fe) > 100 and sorted(abs(a - b) for a, b in fe)[len(fe) // 2] < 0.002, fe[:10]
+        print("ok  rig log: %d rows, median %.0f ms apart, every PLC sample (count without a gap), "
+              "the command with each" % (len(rig), 1000 * med))
         rep2 = http("/api/analyse?rig=%s&sensor=%s" % (rig_name, logs[0]["sensor"]), b"", raw=True)
         assert rep2.get("ok") is True, rep2
         print("ok  compared again from the saved logs: %s" % rep2["verdict"])

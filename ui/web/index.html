@@ -68,6 +68,13 @@
     <table class="tbl" id="holds"><thead><tr><th>run</th><th>target</th><th>axis</th><th>sensor</th><th>error</th><th>noise</th><th>drift</th><th>|a| g</th><th>gyro at rest</th><th>result</th></tr></thead><tbody></tbody></table>
     <h4>Swings</h4>
     <table class="tbl" id="swingRes"><thead><tr><th>run</th><th>A</th><th>max speed</th><th>p99 error</th><th>max error</th><th>amplitude</th><th>other angle p99</th><th>drift</th><th>gyro p99 (deg/s)</th><th>acc. tilt p99</th><th>result</th></tr></thead><tbody></tbody></table>
+    <div id="followBox" hidden>
+      <h4>How the axis follows its command (every 10 ms)</h4>
+      <table class="tbl" id="followRes"><thead><tr><th>what</th><th>command max speed (deg/s)</th><th>command max acc. (deg/s&sup2;)</th><th>largest following error (deg)</th><th>ends</th><th>largest overshoot (deg)</th><th>settled after (ms)</th><th>not settled before the next move</th><th>command rests at an end (ms)</th></tr></thead><tbody></tbody></table>
+      <p class="hint">Following error = commanded &minus; actual position. Overshoot: how far the axis
+        runs past where its command stopped. Settled: within 0.01 deg of the end point and staying
+        there. Ringing faster than about 25 Hz does not show at 10 ms; the AKD's scope sees it.</p>
+    </div>
     <div id="longBox" hidden>
       <h4>Long holds (sensor &minus; axis, 10-minute means)</h4>
       <table class="tbl" id="longRes"><thead><tr><th>angle</th><th>hours</th><th>first</th><th>last</th><th>range</th><th>the means (deg)</th></tr></thead><tbody></tbody></table>
